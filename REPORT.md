@@ -1,0 +1,193 @@
+# Qwen4-35B-A3B on 2x RTX 3090: report (2026-12-04)
+
+Workspace: `~/ai/qwen4-35b-3090`. All numbers were measured on this box: 2x RTX 3090 (sm_86, PCIe gen4 x8 each, PHB, no NVLink and no P2P), driver 620.85.02, 280 W cap, gpu-unlock module loaded, Ryzen 7 9700X, 59 GB RAM.
+Inkling containers and ports (8010-8013) were not touched. The Qwen server is the container `qwen4-w4a16` on `127.0.0.1:8020`.
+
+## TL;DR
+
+| | stock baseline (MTP=1) | **`launch/general.sh`** | **`launch/agent.sh`** |
+|---|---|---|---|
+| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **222 / 277** (+23% / +36%) | 202 / **410** (+12% / +102%) |
+| decode, 1 stream, prose / code (sampled) | 178 / 201 | 217 / 274 | 194 / 399 |
+| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 588 / **798** | 460 / **936** |
+| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 261 / 260 / 236 / 218 | 249 / **330 / 293** / 217 |
+| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.81 / 7.46 / 15.6 / 33.0 | **1.73 / 7.14 / 14.8 / 31.3** |
+| cold prefill at 64K (tok/s) | 7,278 | 8,808 | 9,212 |
+| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.072 / 0.113 | 0.089 / 0.073 |
+| needles 16K/64K/128K/250K (3 codes each) | 1/3*, 3/3, 3/3, 3/3 | 3/3 all | 3/3 all |
+| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.987 | 0.981 |
+| tool-call stream/non-stream parity | pass** | pass | pass |
+| KV pool (tokens) at 262K max-model-len | 651,295 | 505,277 | 460,166 |
+
+\* harness bug: the answer budget (64 tokens) cut the answer short. Fixed to 256; 3/3 at every length since.
+\** passed once the harness tolerated engine nondeterminism (see Correctness).
+
+- **general** = MTP k=2 + int8 draft head + skinny GEMM + host/copy-engine all-reduce + QSA tuning + 8192-token prefill chunks. Best for mixed chat, prose and tool use.
+- **agent** = the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. Twice the stock speed on code. Prose is ~10% slower than general, and 4-stream prose is about 22% slower.
+
+Everything beyond stock is opt-in (overlays under `patches/`, bind-mounted read-only over the pinned image). `launch/serve.sh` with no env still launches the stock baseline.
+
+## 1. Checkpoint decision
+
+Checkpoint sizes came from the safetensors headers (`meta/`). "35B" excludes 20.5B n-gram parameters and 2B MTP parameters; there are 56.8B stored parameters.
+
+| part | BF16 `Qwen/Qwen4-35B-A3B@849378c` | FP8 `Qwen/Qwen4-35B-A3B-FP8@4d35041` |
+|---|---|---|
+| routed experts (40 layers + MTP) | 66.0 GB | 33.0 GB (block FP8) |
+| n-gram (PLE/Engram) table | 41.0 GB | 20.5 GB |
+| everything else | ~6.6 GB | ~6.7 GB (BF16) |
+| total | 113.6 GB | 60.2 GB |
+
+- **BF16/offload baseline: not viable.** The GPU-resident part alone is 72.7 GB against 48 GB of VRAM, and the BF16 table needs 41 GB of pinned RAM out of 59 GB.
+- **FP8 as shipped: not viable either.** It needs about 19.9 GB/GPU before KV and graphs, and sm_86 has no FP8 tensor cores.
+- **Built: our own W4A16** (`~/ai/models/qwen4-35b-a3b-w4a16-fp8ple`, 45.7 GB):
+  - routed experts quantized to INT4 from Qwen's BF16 shards (symmetric, group 32, RTN with a per-group MSE clip search; mean relative RMSE 0.090);
+  - everything else is Qwen's BF16, unchanged;
+  - the n-gram table is Qwen's own FP8 table, hard-linked byte-for-byte.
+  - The quantizer is tonyd2wild's MIT script (copied to `quant/`, plus a `PROVENANCE.json`). Source shards were streamed and deleted as they were quantized; only the FP8 table shards (`~/ai/models/qwen4-35b-a3b-fp8`, 20 GB, hard links) stay on disk.
+  - This is the same method as tonyd2wild's published checkpoint. That checkpoint was used only as a reference and never downloaded.
+
+Rebuild (≈2.3 h at the ~10 MB/s link here; the quantizer streams as shards arrive):
+```bash
+scripts/fetch_bf16_src.sh   # BF16 shards 11-33 at the pinned revision
+hf download Qwen/Qwen4-35B-A3B-FP8 --revision 4d35041fcd017a5608bd83bb65388757919d029c \
+  --local-dir ~/ai/models/qwen4-35b-a3b-fp8 model-0000{1..9}-of-00033.safetensors model-0001{0,1}-of-00033.safetensors model.safetensors.index.json config.json
+docker run --rm --gpus '"device=0"' --user $(id -u):$(id -g) -e HOME=/tmp -v $PWD/quant:/q:ro -v ~/ai/models:/m \
+  --entrypoint python3 vllm/vllm-openai@sha256:63a160da... /q/quantize_w4a16.py --bf16 /m/qwen4-35b-a3b-bf16-src \
+  --fp8 /m/qwen4-35b-a3b-fp8 --out /m/qwen4-35b-a3b-w4a16-fp8ple --sizes /q/sizes_bf16.json --sizes-fp8 /q/sizes_fp8.json --wait --delete-src
+```
+
+## 2. Engine and pins
+
+- Image `vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286` (tag `qwen4`): vLLM 0.1.dev26393+gf247de72b, torch 2.14.0+cu132, triton 3.8.0, flashinfer 0.7.6, python 3.14. Pinned in `launch/image.env`.
+- Upstream Ampere status:
+  - The vLLM day-0 recipe covers Hopper and Blackwell only. NVFP4 KV needs SM89 or newer, so on sm_86 QSA runs `QWEN4_EXP_QSA_TRITON` for both prefill and decode.
+  - GDN runs FLA Triton; routed experts run `MarlinExperts` (int4).
+  - The code study (`notes/vllm-qwen4-sm86.md`) found no unguarded sm_90/sm_100 kernel on the path. This was the Inkling failure mode, and it does not occur here.
+  - SGLang day-0 targets NVFP4 on Blackwell and was not tried.
+- tonyd2wild's day-0 dual-3090 recipe (cloned to `ref/`, commit f096eab) was used as a reference only. Our numbers are higher than his no-NVLink tier: 180/203 vs his 151 tok/s, partly from text-only mode and gpu-unlock.
+- Server baseline (`launch/serve.sh`):
+  - TP2, `--disable-custom-all-reduce`, `NCCL_P2P_DISABLE=1`, BF16 KV;
+  - n-gram table in pinned RAM (Engram `cpu_offload`, the vLLM default; ~10 GB/rank);
+  - `--language-model-only`, 262,144 max-model-len, util 0.94, max-num-seqs 8, prefix caching on;
+  - qwen4 tool and reasoning parsers, MTP k=1.
+
+## 3. What was carried over from the Inkling work (notes/inkling-lessons.md)
+
+- Pin the image by digest and the checkpoint by revision.
+- Apply patches as read-only bind-mounted overlays with stock sha256 and diffs; never rebuild the image.
+- Nonce-prefixed cold prompts, forced output lengths, `/metrics` deltas for acceptance and prefix hits, 1 Hz telemetry.
+- Re-validate the measurement rig when a result looks too good.
+- Port the host-memory TP2 all-reduce for no-P2P cards. Its kernel was reused unchanged.
+- Did not apply: the Inkling sm_100-only kernel ports (none were needed here), DSpark, and the SCONV tail manager (GDN state is fixed-size).
+
+## 4. Benchmark harness (`bench/`, stdlib only)
+
+| script | measures |
+|---|---|
+| `agent_stream.py` | one coding-agent stream: system prompt + 6 tool schemas + synthetic repo context at short/16K/64K/131K/262K; cold (nonce) vs warm (same prefix + new turn); TTFT, prefill tok/s, decode tok/s, per-token/chunk latency p50/p90/p99/max, prefix hits, acceptance |
+| `decode_ab.py` | prose and code prompts, 512 forced tokens, 1 and 4 streams, greedy and sampled, acceptance length and per position |
+| `toolcall_parity.py` | streamed vs non-streamed tool calls (weather; multi-line shell with quotes; thinking on) |
+| `needle.py` | 3 planted codes at 10/50/90% depth |
+| `greedy_ref.py` | temp-0 token and logprob comparison against a recorded stock reference |
+| `nll.py` | teacher-forced NLL on 6 texts identical to the reference recipe |
+| `telemetry.py` | 1 Hz GPU and host CSV |
+
+Commands: `scripts/fullsuite.sh LABEL "ENV..."` (boot + `bench/run_suite.sh`), `scripts/matrix.sh FILE` (reduced suite per config), `scripts/table.py LABELS...`.
+Raw results are in `results/<label>/`. The tables in this report come from `results/final_table.md`, `results/all_configs_table.md` and `results/mtp_acceptance.md`.
+
+## 5. Profiles (what the trace said)
+
+Stock decode, MTP=1, rank 0 (`results/profile/decode_mtp1_rank0.md`):
+- dense BF16 GEMMs 60% (cuBLAS wmma 16x16 / split-K at M=1-4, 250-780 GB/s);
+- NCCL 13.6% (83 all-reduces + 3 all-gathers per step, ~13 µs each);
+- Marlin MoE 9%; hyperconnection kernels 3%; QSA 1.4%; GDN 0.7%;
+- n-gram gather 0.3%: Engram locality is not a bottleneck with the table in RAM.
+
+The lm_head (508 MB/rank) runs on every target pass and on every draft pass.
+
+16K cold prefill (`results/profile/prefill16k_rank0.md`):
+- NCCL all-reduce 37% (4.5 MB each, ~7.6 GB/s through host SHM);
+- Marlin MoE 15%; QSA sparse attention 12% (GB300 tile table, 1 CTA/SM on sm_86); GEMMs 19%.
+
+## 6. Optimizations (each opt-in, measured in order)
+
+| step | change | effect (single stream unless noted) |
+|---|---|---|
+| `patches/skinny86` | Triton split-K skinny BF16 GEMM for M≤16 through Qwen4's own `low_latency_gemm` hook (the CuTe-DSL skinny GEMM rejects sm_86). Per-(N,K,M) plans tuned on this GPU; no plan means cuBLAS. Deterministic (no atomics) | 1.05× to 3.4× per GEMM (`patches/skinny86/tune_report.jsonl`); decode prose 180→193, code 203→217 (+7%) |
+| `patches/hostar` | mapped-host-memory TP2 all-reduce/all-gather for ≤256 KB / 512 KB (Inkling kernel ported to this build), bit-exact vs NCCL, CUDA-graph safe | +7%: prose 193→207, code 217→232 |
+| MTP k=2 | acceptance per position 0.65/0.30 prose, 0.89/0.61 code | code 234→255-260, prose flat |
+| `patches/draftw8` | the MTP (or DFlash2) drafter scores through a private int8 per-channel copy of the lm_head (Triton W8A16 GEMV). Target head untouched, so outputs keep the target distribution | +8%: prose 204→221, code 260→277; acceptance unchanged |
+| `MNBT=8192` | `--max-num-batched-tokens 8192`; vLLM defaults to 2048 with spec decode | cold prefill +16% (64K 9.1→7.8 s); KV pool 610K→505K |
+| `patches/qsa86` | sm_86 QSA tiles (BLOCK_N 16, 4 warps) for prefill and 5-24-row decode; outputs within 1 bf16 ulp | QSA prefill kernel 1.2-1.37×; with ceAR, +5-7% prefill |
+| `patches/hostar_ce` | hostar plus a copy-engine all-reduce for prefill-size tensors (D2H/H2D pieces with stream write/wait-value semaphores), bit-exact vs NCCL | 4.5 MB AR 626→554 µs, 32 MB 4.20→3.46 ms |
+| `SPEC=dflash2` (agent) | RadixArk DFlash2 drafter + tonyd2wild's 2-file tap patch (`patches/dflash2`) | code 277→410 (acceptance length 4.3-4.8 of 8); prose -9%; 4-stream prose -22% |
+
+MTP sweep (`results/mtp_acceptance.md`): extra draft positions cost about 1.3-1.4 ms per step, while acceptance per position falls to 0.66 / 0.27 / 0.08 (prose) and 0.89 / 0.61 / 0.23 (code).
+
+| optimized build | prose tok/s | code tok/s | step cost vs k=0 |
+|---|---|---|---|
+| k=0 | 143 | 142 | — |
+| k=1 | 204 | 230 | +18% |
+| k=2 | 201 | 255 | +38% |
+| k=3 | 181 | 243 | +57% |
+
+On the stock image: k=0 128/128, k=1 178/201, k=3 165/219.
+
+Other measured options, not adopted:
+
+| option | effect |
+|---|---|
+| FP8 KV (works on sm_86 via the Triton byte-decode) | KV pool 1.15M tokens vs 654K; decode -6% (169/193 vs 180/203) |
+| Engram on disk (`ENGRAM=disk`) | prefill -7-9%; decode -1 to -4% (4-stream -5%) vs RAM |
+
+## 7. Correctness
+
+The engine is not bit-deterministic at temperature 0, even stock vs stock on the same server:
+- teacher-forced logprobs differ on every token, mean |Δ| 0.068;
+- greedy runs diverge at near-ties: 21.7% token exact match over 8×256 tokens, mean |Δlogprob| 0.197 (`results/mtp1_bf16kv_ram/greedy_ref_aa_compare.json`). tonyd2wild measured the same 0.062 noise floor.
+
+Each change was therefore judged against this A/A band, not by exact match:
+
+| check | general | agent | stock A/A |
+|---|---|---|---|
+| NLL | 0.987 | 0.981 | 0.984-0.988 |
+| greedy exact match | 18.6% | 22.7% | 21.7% |
+| greedy mean \|Δlogprob\| | 0.218 | 0.207 | 0.197 |
+
+- Collectives are bit-exact vs NCCL (standalone tests).
+- skinny86 changes only the fp32 summation order; qsa86 changes outputs by ≤1 bf16 ulp; draftw8 cannot change the output distribution.
+- Tool-call streaming parity passes; it re-runs both modes until A/A nondeterminism is ruled out.
+- Needles at 16K/64K/128K/250K pass 3/3 on both profiles.
+
+`VLLM_BATCH_INVARIANT=1` (bitwise reproducibility, per the vLLM blog) was not tried on sm_86. It is the next step if exact A/B comparisons are needed.
+
+## 8. Failures and dead ends
+
+- vLLM's FP8 draft head (`draft_lm_head_quantization: fp8`) refuses sm_86 (needs SM89+), and dense Marlin has no sm_86 cubin. This is why the int8 Triton head in `patches/draftw8` exists.
+- vLLM's CuTe-DSL skinny GEMM: `CONFIG_UNSUPPORTED_ARCH sm_86`.
+- NCCL env knobs (channels, buffer size, SHM copy engines, protocols) all stay within ±3%, around 8 GB/s.
+- The SM-driven host all-reduce at prefill sizes is 15-20% slower than NCCL; it is kept for messages ≤256 KB only.
+- The BF16 checkpoint cannot be served here at all (section 1).
+- Harness issues found and fixed: the needle answer budget, and the tool-call parity test being too strict (prose preambles, A/A nondeterminism).
+- Process slips along the way: an unpinned `hf download --include` (fixed), and xet downloads stalling (used `HF_HUB_DISABLE_XET=1`).
+
+## 9. Reproduce
+
+```bash
+cd ~/ai/qwen4-35b-3090
+launch/general.sh            # or launch/agent.sh; stock: launch/serve.sh; stop: launch/stop.sh
+docker logs -f qwen4-w4a16   # ready in ~60-90 s ("OpenAI server is ready")
+scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,draftw8,qsa86"
+python3 scripts/table.py mtp1_bf16kv_ram final_general final_agent mylabel
+```
+
+Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are in `patches/*/stock.diff`. Standalone tests: `patches/hostar/test_hostar.py`, `patches/hostar_ce/test_ce.py`, `patches/qsa86/test_qsa86.py`, `patches/skinny86/tune_skinny86.py`.
+
+## 10. Next steps (by expected value)
+
+1. **Prefill compute/communication overlap.** All-reduce is still about 30% of cold prefill; split each chunk into two micro-batches so one's all-reduce overlaps the other's GEMMs, as Inkling's CEAR tail did. Expected 15-25% on cold TTFT.
+2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
+3. **Remaining decode GEMMs and Marlin MoE**: an int8 W8A16 option for GDN/HC projections (Inkling saw +3-8%). This is a numerics change and needs the NLL gate.
+4. Try `VLLM_BATCH_INVARIANT=1` on sm_86 for exact A/B comparisons.
+5. Calibrated quantization (GPTQ/AutoRound on the experts) instead of RTN, once transformers supports qwen4 calibration; current NLL already matches Qwen's FP8 within noise.

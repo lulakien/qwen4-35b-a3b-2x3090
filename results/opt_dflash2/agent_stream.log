@@ -1,0 +1,16 @@
+system prompt 463 tokens; model_limit=262144
+[short] target=2048 user~1574 err=0.32%
+[short] warmup 1/1 done
+[short] rep 1/3: cold ttft=270ms prefill=7720 tok/s; warm ttft=184ms hits=1152 decode=293.3 tok/s AL=3.44
+[short] rep 2/3: cold ttft=270ms prefill=7705 tok/s; warm ttft=159ms hits=1152 decode=388.6 tok/s AL=4.473684210526316
+[short] rep 3/3: cold ttft=271ms prefill=7690 tok/s; warm ttft=183ms hits=1152 decode=421.3 tok/s AL=4.923076923076923
+[16k] target=16384 user~15875 err=0.19%
+[16k] warmup 1/1 done
+[16k] rep 1/3: cold ttft=2097ms prefill=7814 tok/s; warm ttft=94ms hits=16128 decode=312.6 tok/s AL=3.647887323943662
+[16k] rep 2/3: cold ttft=2098ms prefill=7810 tok/s; warm ttft=91ms hits=16128 decode=316.8 tok/s AL=3.657142857142857
+[16k] rep 3/3: cold ttft=2096ms prefill=7816 tok/s; warm ttft=94ms hits=16128 decode=424.1 tok/s AL=5.03921568627451
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=8555ms prefill=7684 tok/s; warm ttft=75ms hits=65664 decode=295.6 tok/s AL=3.527027027027027
+[64k] rep 2/2: cold ttft=8559ms prefill=7680 tok/s; warm ttft=71ms hits=65664 decode=307.6 tok/s AL=3.6056338028169015
+wrote results/opt_dflash2/agent_stream.json

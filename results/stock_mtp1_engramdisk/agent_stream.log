@@ -1,0 +1,16 @@
+system prompt 463 tokens; model_limit=262144
+[short] target=2048 user~1574 err=0.32%
+[short] warmup 1/1 done
+[short] rep 1/3: cold ttft=289ms prefill=7189 tok/s; warm ttft=54ms hits=2176 decode=201.4 tok/s AL=1.9692307692307693
+[short] rep 2/3: cold ttft=291ms prefill=7153 tok/s; warm ttft=49ms hits=2176 decode=194.8 tok/s AL=1.8888888888888888
+[short] rep 3/3: cold ttft=295ms prefill=7050 tok/s; warm ttft=55ms hits=2176 decode=186.9 tok/s AL=1.8214285714285714
+[16k] target=16384 user~15875 err=0.19%
+[16k] warmup 1/1 done
+[16k] rep 1/3: cold ttft=2391ms prefill=6852 tok/s; warm ttft=80ms hits=16320 decode=197.5 tok/s AL=1.9393939393939394
+[16k] rep 2/3: cold ttft=2398ms prefill=6833 tok/s; warm ttft=72ms hits=16320 decode=188.8 tok/s AL=1.855072463768116
+[16k] rep 3/3: cold ttft=2393ms prefill=6845 tok/s; warm ttft=72ms hits=16320 decode=195.8 tok/s AL=1.9172932330827068
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=9830ms prefill=6687 tok/s; warm ttft=127ms hits=65280 decode=187.8 tok/s AL=1.8686131386861313
+[64k] rep 2/2: cold ttft=9818ms prefill=6695 tok/s; warm ttft=128ms hits=65280 decode=201.8 tok/s AL=2.0
+wrote results/stock_mtp1_engramdisk/agent_stream.json

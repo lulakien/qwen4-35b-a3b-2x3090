@@ -1,0 +1,55 @@
+--- ../../ref/vllm-image/models/qwen4_exp/nvidia/low_latency_gemm.py	2026-12-03 15:37:01.000000000 +0300
++++ low_latency_gemm.py	2026-12-04 12:05:30.513785476 +0300
+@@ -482,7 +482,22 @@
+     pass
+ 
+ 
++# sm86 patch (opt-in, QWEN4_SKINNY86=1): Triton split-K skinny GEMM for decode/verify token counts on
++# RTX 3090, with per-(N, K, M) plans tuned on the GPU (/skinny86/plans_sm86.json); else F.linear.
++_SKINNY86 = None
++if (
++    __import__("os").environ.get("QWEN4_SKINNY86", "0") == "1"
++    and current_platform.get_device_capability() == (8, 6)
++):
++    import sys as _sys
++
++    _sys.path.insert(0, __import__("os").environ.get("QWEN4_SKINNY86_DIR", "/skinny86"))
++    import skinny86 as _SKINNY86  # noqa: E402
++
++
+ def _qwen4_exp_low_latency_gemm(x: torch.Tensor, weight: torch.Tensor) -> torch.Tensor:
++    if _SKINNY86 is not None:
++        return _SKINNY86.linear(x, weight)
+     plans = QWEN4_EXP_GEMM_PLANS_BY_CAPABILITY.get(
+         current_platform.get_device_capability(), {}
+     )
+@@ -514,6 +529,29 @@
+     module: nn.Module,
+     dtype: torch.dtype,
+ ) -> None:
++    if _SKINNY86 is not None:
++        if dtype != torch.bfloat16:
++            return
++        n_set = 0
++        for child in module.modules():
++            weight = getattr(child, "weight", None)
++            if weight is None or weight.dim() != 2 or weight.dtype != torch.bfloat16:
++                continue
++            if (weight.shape[0], weight.shape[1]) not in _SKINNY86.PLANS:
++                continue
++            if isinstance(child, LinearBase) and type(child.quant_method) is UnquantizedLinearMethod:
++                child.quant_method = Qwen4ExpLowLatencyLinearMethod()
++            elif isinstance(child, ParallelLMHead) and type(child.quant_method) is UnquantizedEmbeddingMethod:
++                child.quant_method = Qwen4ExpLowLatencyEmbeddingMethod()
++            else:
++                continue
++            n_set += 1
++        import logging
++
++        logging.getLogger(__name__).warning(
++            "sm86 skinny GEMM enabled on %d modules of %s", n_set, type(module).__name__
++        )
++        return
+     plans = QWEN4_EXP_GEMM_PLANS_BY_CAPABILITY.get(
+         current_platform.get_device_capability(), {}
+     )

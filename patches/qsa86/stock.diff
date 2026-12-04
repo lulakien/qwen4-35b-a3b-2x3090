@@ -1,0 +1,85 @@
+--- ../../ref/vllm-image/models/qwen4_exp/nvidia/ops/qsa.py	2026-12-03 15:37:01.000000000 +0300
++++ qsa.py	2026-12-04 13:21:07.554182826 +0300
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """Qwen4Exp QSA sparse attention and cache updates."""
+ 
++import os
+ from functools import lru_cache
+ 
+ import torch
+@@ -82,6 +83,15 @@
+     return current_platform.get_device_capability() == (10, 0)
+ 
+ 
++@lru_cache(maxsize=1)
++def _is_sm86() -> bool:
++    """True on sm_86 (RTX 3090 class) with the opt-in table enabled."""
++    return (
++        os.environ.get("QWEN4_QSA86", "0") == "1"
++        and current_platform.get_device_capability() == (8, 6)
++    )
++
++
+ @triton.jit(
+     do_not_specialize=["num_rows", "num_requests", "num_cache_blocks"],
+     do_not_specialize_on_alignment=["positions_or_counts_ptr", "token_to_req_ptr"],
+@@ -655,6 +665,35 @@
+     return 64, 1, 2
+ 
+ 
++def _select_sm86_config(
++    base_programs: int, use_prefill_config: bool, is_fp8: bool
++) -> tuple[int, int, int] | None:
++    """(block_n, target_splits, num_warps) measured on sm_86, or None to keep the
++    default table.
++
++    The kernel is occupancy- and bandwidth-bound, not tensor-core bound. A
++    16-column tile costs 16 KB of K/V (plus 4 KB of Q), so four CTAs fit in the
++    100 KB of smem, against one CTA for the 64-column tile's 70 KB; four warps
++    then keep ~16 warps/SM resident instead of 2. Measured on an RTX 3090 in the
++    served TP2 geometry (8 query heads, 1 KV head, head_dim 256, bf16 cache,
++    2051 selection columns): prefill is 1.21-1.34x faster at 1088/2048/4096-token
++    chunks and 16K/64K/128K contexts. Split-K never pays for prefill (one split
++    wins at every chunk size), while the verify range is merge-bound and prefers
++    32 splits with the same tile. <= 4 rows keeps the default 64-way split (the
++    merge dominates and the default wins), and 25+ rows plus the fp8 byte-decode
++    path are unmeasured on sm_86, so both keep the default table.
++    """
++    if is_fp8:
++        return None
++    if use_prefill_config:
++        if base_programs <= 512:
++            return None
++        return 16, 1, 4
++    if 4 < base_programs <= 24:
++        return 16, 32, 4
++    return None
++
++
+ def _select_config(
+     num_rows: int,
+     num_kv_heads: int,
+@@ -668,11 +707,19 @@
+     on use_prefill_config (capture-stable: at FULL-graph capture max_query_len is
+     the uniform decode/verify length). This default table was tuned on GB300;
+     sm_120 (RTX PRO 6000 Blackwell) dispatches to _select_sm120_config instead,
+-    sm_90 (Hopper) to _select_sm90_config, and sm_100 (B200/GB200) to
+-    _select_sm100_config.
++    sm_90 (Hopper) to _select_sm90_config, sm_100 (B200/GB200) to
++    _select_sm100_config, and sm_86 (RTX 3090) to _select_sm86_config when the
++    QWEN4_QSA86 overlay is enabled.
+     """
+     base_programs = num_rows * num_kv_heads
+-    if _is_sm120():
++    sm86 = (
++        _select_sm86_config(base_programs, use_prefill_config, is_fp8)
++        if _is_sm86()
++        else None
++    )
++    if sm86 is not None:
++        BLOCK_N, target_splits, num_warps = sm86
++    elif _is_sm120():
+         BLOCK_N, target_splits, num_warps = _select_sm120_config(
+             base_programs, use_prefill_config, is_fp8
+         )

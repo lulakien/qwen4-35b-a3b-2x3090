@@ -1,0 +1,116 @@
+--- ../../ref/vllm-image/models/qwen4_exp/nvidia/mtp.py	2026-12-03 15:37:01.000000000 +0300
++++ mtp.py	2026-12-04 12:41:30.543335687 +0300
+@@ -498,7 +498,8 @@
+     def compute_logits(
+         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
+     ) -> torch.Tensor | None:
+-        return self.logits_processor(self.lm_head, hidden_states)
++        head = _draft_w8_head(self, hidden_states)
++        return self.logits_processor(head if head is not None else self.lm_head, hidden_states)
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+         def remap_weight_names():
+@@ -518,3 +519,45 @@
+ 
+ 
+ __all__ = ["Qwen4ExpMTP", "Qwen4ExpMultiTokenPredictor"]
++
++
++# sm86 patch (opt-in, QWEN4_DRAFT_HEAD_W8=1): the MTP drafter projects through a private int8
++# per-channel copy of the (shared, bf16) lm_head with a Triton W8A16 GEMV. Only draft proposals
++# change; every emitted token is still verified against the bf16 target head, so the output
++# distribution is unchanged (acceptance may move slightly). The target lm_head is untouched.
++_DRAFT_W8 = __import__("os").environ.get("QWEN4_DRAFT_HEAD_W8", "0") == "1"
++
++
++class _W8HeadMethod:
++    def __init__(self, q: torch.Tensor, s: torch.Tensor, fallback):
++        self.q, self.s, self.fallback = q, s, fallback
++
++    def apply(self, layer, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
++        import w8_gemm as _w8
++
++        if bias is None and x.dim() == 2 and x.shape[0] <= _w8.MAX_M and x.dtype == torch.bfloat16:
++            return _w8.w8_gemm(x.contiguous(), self.q, self.s)
++        return self.fallback.apply(layer, x, bias)
++
++
++def _draft_w8_head(model: nn.Module, hidden_states: torch.Tensor):
++    if not _DRAFT_W8:
++        return None
++    head = model.__dict__.get("_w8_head")
++    if head is None:
++        if torch.cuda.is_current_stream_capturing():
++            return None  # quantize eagerly first; never inside graph capture
++        import copy
++        import sys
++
++        sys.path.insert(0, __import__("os").environ.get("QWEN4_DRAFT_HEAD_W8_DIR", "/draftw8"))
++        import w8_gemm as _w8
++
++        lm = model.lm_head
++        q, s = _w8.quantize(lm.weight.data)
++        head = copy.copy(lm)  # shallow: shares the bf16 parameters, gets its own quant_method
++        head.quant_method = _W8HeadMethod(q, s, lm.quant_method)
++        object.__setattr__(model, "_w8_head", head)
++        __import__("logging").getLogger(__name__).warning("MTP draft lm_head: int8 W8A16 copy %s (%.0f MB)", tuple(q.shape), q.numel() / 1e6)
++    return head
++
+--- ../../ref/vllm-image/model_executor/models/qwen3_dflash2.py	2026-12-03 15:37:01.000000000 +0300
++++ qwen3_dflash2.py	2026-12-04 12:55:01.869630141 +0300
+@@ -567,9 +567,54 @@
+     def compute_candidates(
+         self, hidden_states: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor]:
++        head = _draft_w8_head(self)
+         return self.candidate_logits_processor.get_top_k_tokens(
+-            self.lm_head, hidden_states, self.model.candidate_selector.top_k
++            head if head is not None else self.lm_head,
++            hidden_states,
++            self.model.candidate_selector.top_k,
+         )
+ 
+ 
+ EntryClass = DFlash2Qwen3ForCausalLM
++
++
++# sm86 patch (opt-in, QWEN4_DRAFT_HEAD_W8=1): the drafter scores its candidates through a private
++# int8 per-channel copy of the shared bf16 lm_head (Triton W8A16 GEMV). Only the proposals change;
++# the target verifies every token with its own bf16 head, so outputs keep the target distribution.
++_DRAFT_W8 = __import__("os").environ.get("QWEN4_DRAFT_HEAD_W8", "0") == "1"
++
++
++class _W8HeadMethod:
++    def __init__(self, q: torch.Tensor, s: torch.Tensor, fallback):
++        self.q, self.s, self.fallback = q, s, fallback
++
++    def apply(self, layer, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
++        import w8_gemm as _w8
++
++        if bias is None and x.dim() == 2 and x.shape[0] <= _w8.MAX_M and x.dtype == torch.bfloat16:
++            return _w8.w8_gemm(x.contiguous(), self.q, self.s)
++        return self.fallback.apply(layer, x, bias)
++
++
++def _draft_w8_head(model: torch.nn.Module):
++    if not _DRAFT_W8:
++        return None
++    head = model.__dict__.get("_w8_head")
++    if head is None:
++        if torch.cuda.is_current_stream_capturing():
++            return None  # quantize eagerly first; never inside graph capture
++        import copy
++        import sys
++
++        sys.path.insert(0, __import__("os").environ.get("QWEN4_DRAFT_HEAD_W8_DIR", "/draftw8"))
++        import w8_gemm as _w8
++
++        lm = model.lm_head
++        q, s = _w8.quantize(lm.weight.data)
++        head = copy.copy(lm)  # shallow: shares the bf16 parameters, gets its own quant_method
++        head.quant_method = _W8HeadMethod(q, s, lm.quant_method)
++        object.__setattr__(model, "_w8_head", head)
++        __import__("logging").getLogger(__name__).warning(
++            "DFlash2 draft lm_head: int8 W8A16 copy %s (%.0f MB)", tuple(q.shape), q.numel() / 1e6
++        )
++    return head

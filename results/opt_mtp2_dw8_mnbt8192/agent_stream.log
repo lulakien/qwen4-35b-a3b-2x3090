@@ -1,0 +1,16 @@
+system prompt 463 tokens; model_limit=262144
+[short] target=2048 user~1574 err=0.32%
+[short] warmup 1/1 done
+[short] rep 1/3: cold ttft=247ms prefill=8437 tok/s; warm ttft=51ms hits=2176 decode=251.6 tok/s AL=2.3486238532110093
+[short] rep 2/3: cold ttft=240ms prefill=8682 tok/s; warm ttft=46ms hits=2176 decode=241.9 tok/s AL=2.254385964912281
+[short] rep 3/3: cold ttft=239ms prefill=8699 tok/s; warm ttft=50ms hits=2176 decode=246.8 tok/s AL=2.315315315315315
+[16k] target=16384 user~15875 err=0.19%
+[16k] warmup 1/1 done
+[16k] rep 1/3: cold ttft=1923ms prefill=8521 tok/s; warm ttft=71ms hits=16320 decode=232.0 tok/s AL=2.1779661016949152
+[16k] rep 2/3: cold ttft=1919ms prefill=8539 tok/s; warm ttft=70ms hits=16320 decode=251.6 tok/s AL=2.3486238532110093
+[16k] rep 3/3: cold ttft=1921ms prefill=8530 tok/s; warm ttft=66ms hits=16320 decode=237.9 tok/s AL=2.226086956521739
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=7834ms prefill=8390 tok/s; warm ttft=117ms hits=65280 decode=262.2 tok/s AL=2.475728155339806
+[64k] rep 2/2: cold ttft=7843ms prefill=8381 tok/s; warm ttft=117ms hits=65280 decode=265.7 tok/s AL=2.5247524752475248
+wrote results/opt_mtp2_dw8_mnbt8192/agent_stream.json

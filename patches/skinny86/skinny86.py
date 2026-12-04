@@ -1,0 +1,108 @@
+"""Skinny BF16 GEMM for decode / spec-verify batches on sm_86: out[M, N] = x[M, K] @ w[N, K]^T, M <= 16.
+
+Weight-bandwidth-bound shapes (M = 1..16 tokens) where cuBLAS picks 16x16 wmma or split-K kernels that reach
+only 250-750 GB/s on an RTX 3090. fp32 accumulation; split-K partials are summed by a second kernel in a fixed
+order, so results are deterministic (no atomics). Per-(N, K, M) launch configs come from a tuning table
+(`PLANS`, produced by tune_skinny86.py on this GPU); shapes/token counts without a plan fall back to F.linear.
+"""
+import json
+import os
+
+import torch
+import torch.nn.functional as F
+import triton
+import triton.language as tl
+
+
+@triton.jit
+def _skinny_kernel(x_ptr, w_ptr, o_ptr, p_ptr, M, N, K, sxm, swn, som,
+                   BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, SPLIT_K: tl.constexpr,
+                   EVEN_K: tl.constexpr):
+    pid_n = tl.program_id(0)
+    pid_k = tl.program_id(1)
+    rm = tl.arange(0, BM)
+    rn = pid_n * BN + tl.arange(0, BN)
+    rk = tl.arange(0, BK)
+    k_per = tl.cdiv(K, SPLIT_K * BK) * BK
+    k_lo = pid_k * k_per
+    k_hi = tl.minimum(k_lo + k_per, K)
+    acc = tl.zeros((BM, BN), dtype=tl.float32)
+    m_mask = rm[:, None] < M
+    n_mask = rn[:, None] < N
+    for k0 in range(k_lo, k_hi, BK):
+        kk = k0 + rk
+        if EVEN_K:
+            x = tl.load(x_ptr + rm[:, None] * sxm + kk[None, :], mask=m_mask, other=0.0)
+            w = tl.load(w_ptr + rn[:, None] * swn + kk[None, :], mask=n_mask, other=0.0,
+                        eviction_policy="evict_first")
+        else:
+            km = kk[None, :] < k_hi
+            x = tl.load(x_ptr + rm[:, None] * sxm + kk[None, :], mask=m_mask & km, other=0.0)
+            w = tl.load(w_ptr + rn[:, None] * swn + kk[None, :], mask=n_mask & km, other=0.0,
+                        eviction_policy="evict_first")
+        acc = tl.dot(x, tl.trans(w), acc)
+    omask = m_mask & (rn[None, :] < N)
+    if SPLIT_K == 1:
+        tl.store(o_ptr + rm[:, None] * som + rn[None, :], acc.to(o_ptr.dtype.element_ty), mask=omask)
+    else:
+        tl.store(p_ptr + (pid_k * M + rm[:, None]) * N + rn[None, :], acc, mask=omask)
+
+
+@triton.jit
+def _reduce_kernel(p_ptr, o_ptr, M, N, som, SPLIT_K: tl.constexpr, BLOCK: tl.constexpr):
+    idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    mask = idx < M * N
+    acc = tl.zeros((BLOCK,), dtype=tl.float32)
+    for s in tl.static_range(SPLIT_K):
+        acc += tl.load(p_ptr + s * M * N + idx, mask=mask, other=0.0)
+    tl.store(o_ptr + (idx // N) * som + idx % N, acc.to(o_ptr.dtype.element_ty), mask=mask)
+
+
+def skinny_gemm(x: torch.Tensor, w: torch.Tensor, cfg) -> torch.Tensor:
+    """cfg = (BN, BK, SPLIT_K, num_warps, num_stages)."""
+    bn, bk, sk, nw, ns = cfg
+    m, k = x.shape
+    n = w.shape[0]
+    out = torch.empty((m, n), dtype=x.dtype, device=x.device)
+    part = torch.empty((sk, m, n), dtype=torch.float32, device=x.device) if sk > 1 else out
+    grid = (triton.cdiv(n, bn), sk)
+    _skinny_kernel[grid](x, w, out, part, m, n, k, x.stride(0), w.stride(0), out.stride(0),
+                         BM=16, BN=bn, BK=bk, SPLIT_K=sk, EVEN_K=(k % (sk * bk) == 0),
+                         num_warps=nw, num_stages=ns)
+    if sk > 1:
+        blk = 1024
+        _reduce_kernel[(triton.cdiv(m * n, blk),)](part, out, m, n, out.stride(0), SPLIT_K=sk, BLOCK=blk,
+                                                    num_warps=4)
+    return out
+
+
+# ---- plan table: {(N, K): {M: cfg}} ------------------------------------------------------------------------
+_PLAN_FILE = os.environ.get("SKINNY86_PLANS", os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                                           "plans_sm86.json"))
+PLANS: dict = {}
+if os.path.exists(_PLAN_FILE):
+    for key, per_m in json.load(open(_PLAN_FILE)).items():
+        n, k = map(int, key.split("x"))
+        # null = cuBLAS was at least as fast at this token count
+        PLANS[(n, k)] = {int(m): (tuple(c) if c else None) for m, c in per_m.items()}
+
+
+def plan_for(n: int, k: int, m: int):
+    """Config tuned for the smallest token count >= m (BM is fixed at 16, so any tuned config is valid
+    for every m <= 16; rounding up keeps split-K/BN choices sized for at least this many rows)."""
+    p = PLANS.get((n, k))
+    if p is None:
+        return None
+    for tm in sorted(p):
+        if tm >= m:
+            return p[tm]
+    return None
+
+
+def linear(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
+    if x.dim() == 2 and x.dtype == torch.bfloat16 and w.dtype == torch.bfloat16 and x.stride(1) == 1 \
+            and w.is_contiguous():
+        cfg = plan_for(w.shape[0], w.shape[1], x.shape[0])
+        if cfg is not None:
+            return skinny_gemm(x, w, cfg)
+    return F.linear(x, w)
