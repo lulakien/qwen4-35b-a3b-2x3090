@@ -80,7 +80,7 @@ docker run --rm --gpus '"device=0"' --user $(id -u):$(id -g) -e HOME=/tmp -v $PW
   - `--language-model-only`, 262,144 max-model-len, util 0.94, max-num-seqs 8, prefix caching on;
   - qwen4 tool and reasoning parsers, MTP k=1.
 
-## 3. What was carried over from the Inkling work (notes/inkling-lessons.md)
+## 3. What was carried over from earlier work (an Inkling model deployment on the same box; notes not published)
 
 - Pin the image by digest and the checkpoint by revision.
 - Apply patches as read-only bind-mounted overlays with stock sha256 and diffs; never rebuild the image.
