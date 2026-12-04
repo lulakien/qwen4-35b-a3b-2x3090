@@ -1,0 +1,6 @@
+# moefast: small-M (M <= 8 by default) MoE routing: router GEMM + softmax top-k + Marlin alignment in 1-2 kernels
+# (one fused Triton kernel at M = 3..4), bitwise equal to stock topk; deterministic Marlin alignment at every M.
+# QWEN4_MOEFAST=0 (or omitting the env file) makes both hooks no-ops: stock behaviour.
+moefast.py /moefast/moefast.py
+moe_runner.py /usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
+marlin_moe.py /usr/local/lib/python3.14/dist-packages/vllm/model_executor/layers/fused_moe/experts/marlin_moe.py

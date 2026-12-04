@@ -7,5 +7,5 @@
 # for BF16-exact dense weights pass OVERLAYS without it (see REPORT.md). pov = prefill all-reduce overlap.
 HERE=$(cd "$(dirname "$0")" && pwd)
 export KV=${KV:-fp8} MAXLEN=${MAXLEN:-1048576} MNBT=${MNBT:-4096} MAXSEQS=${MAXSEQS:-2} UTIL=${UTIL:-0.95}
-export MTP=${MTP:-2} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,draftw8,qsa86,w8dense,pov}
+export MTP=${MTP:-2} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast}
 exec "$HERE/serve.sh" "$@"

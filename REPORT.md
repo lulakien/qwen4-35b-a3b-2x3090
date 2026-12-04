@@ -7,22 +7,22 @@ Inkling containers and ports (8010-8013) were not touched. The Qwen server is th
 
 | | stock baseline (MTP=1) | **`launch/general.sh`** | **`launch/agent.sh`** |
 |---|---|---|---|
-| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **260 / 324** (+44% / +60%) | 238 / **479** (+32% / +136%) |
-| decode, 1 stream, prose / code (sampled) | 178 / 201 | 249 / 317 | 213 / 442 |
-| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 633 / 845 | 478 / **1,007** |
-| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 306 / 295 / 292 / 271 | **340** / 303 / **383 / 363** |
-| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.68 / 6.94 / 14.5 / 31.0 | **1.60 / 6.64 / 13.8 / 29.3** |
-| cold prefill at 64K (tok/s) | 7,278 | 9,471 | 9,906 |
+| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **274 / 343** (+52% / +69%) | 249 / **513** (+38% / +153%) |
+| decode, 1 stream, prose / code (sampled) | 178 / 201 | 269 / 340 | 228 / 486 |
+| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 671 / 892 | 470 / **985** |
+| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 326 / 324 / 334 / 275 | 339 / 274 (16K/64K run) |
+| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.56 / 6.46 / 14 / 29 | **1.52 / 6.29** (16K/64K run) |
+| cold prefill at 64K (tok/s) | 7,278 | 10,182 | 10,456 |
 | warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.071 / 0.118 | 0.092 / 0.076 |
-| needles 16K/64K/128K/250K (3 codes each) | 1/3*, 3/3, 3/3, 3/3 | 3/3 all | 3/3 all |
-| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.982 | 0.988 |
+| needles 16K/64K/128K/250K (3 codes each) | 1/3*, 3/3, 3/3, 3/3 | 3/3 all | 3/3 (16K, 64K) |
+| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.986 | 0.983 |
 | tool-call stream/non-stream parity | pass** | pass | pass |
-| KV pool (tokens) at 262K max-model-len | 651,295 | 617,339 | 560,120 |
+| KV pool (tokens) at 262K max-model-len | 651,295 | 609,334 | 562,006 |
 
 \* harness bug: the answer budget (64 tokens) cut the answer short. Fixed to 256; 3/3 at every length since.
 \** passed once the harness tolerated engine nondeterminism (see Correctness).
 
-Profile numbers are `results/final3_*` (`results/final3_table.md`); the previous round without `pov` is `results/final2_*`. DFlash2 decode varies from turn to turn with acceptance length: 2.9-5.5 tokens per step on the same build, at an unchanged ~93-98 steps/s. Single agent-stream values can therefore move ±25% between runs.
+Profile numbers are `results/full4_*` (round 4: hostll, gdn86, hcfuse, moefast, pov pipelining, replicated MTP fc, int8 DFlash2 body; see `notes/speed-round4.md`). The agent full suite ran with CONTEXTS=short,16k,64k (the long-context path is shared with general). The previous round is `results/final3_*`, before it `results/final2_*`. DFlash2 decode varies from turn to turn with acceptance length: 2.9-5.5 tokens per step on the same build, at an unchanged ~93-98 steps/s. Single agent-stream values can therefore move ±25% between runs.
 
 - **general**: MTP k=2, int8 draft head, int8 dense projections (`w8dense`), skinny GEMMs, host/copy-engine all-reduce, prefill all-reduce overlap (`pov`), QSA tuning, 8192-token prefill chunks. Best for mixed chat, prose and tool use.
 - **agent**: the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. 2.4× the stock speed on code; prose ~10% slower than general; 4-stream prose ~25% slower.
@@ -149,6 +149,14 @@ Achieved TFLOPS = config FLOPs / measured kernel time (estimates). Remaining lev
 | `SPEC=dflash2` (agent) | RadixArk DFlash2 drafter + tonyd2wild's 2-file tap patch (`patches/dflash2`) | code 277→410 (acceptance length 4.3-4.8 of 8); prose -9%; 4-stream prose -22% |
 | `patches/w8dense` (with skinny86) | int8 per-output-channel weights for the GDN, QSA, HC, shared-expert and MTP-fc projections, quantized at load (frees ~1.3 GB/GPU). Decode uses a tuned int8 variant of the skinny kernel (`plans_w8_sm86.json`; 1.1-1.45× faster than the generic W8 kernel, up to 1.76× faster than the BF16 skinny GEMM). Prefill dequantizes and uses cuBLAS | general prose/code 222→256 / 277→318; agent 202→222 / 410→488; KV pool +80K tokens; prefill unchanged |
 | `patches/pov` (with hostar_ce) | prefill all-reduce overlap. Attention and MoE are built without their internal all-reduce; the decoder tail runs as one custom op that splits chunks of ≥1024 tokens in two and overlaps each half's copy-engine all-reduce (async `start`/`finish`, 4 host slots) with the other half's HC + MoE compute. Smaller batches, decode included, take the plain path | cold prefill +8-9% (general 64K 7.50→6.90 s, 16K 1.82→1.67 s; agent 64K 7.17→6.58 s). Decode and per-step cost unchanged. Logprob vs w8 reference: mean \|Δ\| 0.0256, top-1 98.1% (A/A floor 0.026 / 98.6%) |
+| `patches/hostll` (after hostar_ce) | low-latency host all-reduce for ≤16 KB: 8-byte words of {data, sequence flag} written with 16-byte stores, the reader polls the flags (no fence, no separate flag round trip); same fp32 add, bit-identical | 3x2048 bf16 AR 11.3→8.2 µs; general step 7.756→7.646 ms |
+| `patches/gdn86` | GDN MTP decode (≤2 requests) through the image's Triton V-tiled update + gated-RMSNorm kernels instead of the 16-CTA C++ kernel | step 7.646→7.541 ms (general), 9.647→9.449 (agent) |
+| `patches/hcfuse` (with w8dense) | the HC mix (int8 down GEMV, SiLU, up GEMV, sigmoid gate, 4-stream mix) in one Triton launch for 1≤M≤16; error vs fp64 identical to the unfused chain, deterministic | 15.2→11.9 µs per mix; step 7.541→7.297 (general), 9.449→9.242 (agent) |
+| `patches/moefast` (`QWEN4_MOEFAST_FUSE=0`) | small-M MoE routing: softmax top-k + Marlin alignment in one kernel after the gate GEMM, bitwise-equal ids/weights to stock, deterministic alignment at every M (detalign's kernel above M=8) | routing 10.8→6.6 µs/layer; step -0.11 ms (general), -0.13 to -0.19 (agent); makes `DET=1` routing free |
+| `pov` pipelining (`QWEN4_POV_PIPE=1`, `QWEN4_POV_PRE=1`) | each part's MoE all-reduce feeds the next layer's attention HC mix (and, on GDN layers, its in_proj GEMMs, written into row slices) as soon as it lands, so the other part's transfer overlaps it; hidden streams travel as parts, no `torch.cat` | 64K cold 6.87→6.49 s, 16K 1.66→1.57 s; 2 parts beat 3/4 |
+| replicated MTP fc (`QWEN4_MTP_FC_REPL=1`, draftw8 env) | `fc_embedding`/`fc_hidden` (2048x2048) replicated instead of column-sharded: no all-gather per MTP pass and no 2.4 + 9.6 ms NCCL all-gathers per prefill chunk; 8 MB/GPU int8 | 64K cold -0.6%; decode ~flat |
+| int8 DFlash2 drafter body (`QWEN4_DRAFT_BODY_W8=1`, draftw8 env) | the drafter's own projections (except `qkv_proj`, read raw by its fused context-K/V GEMM) use w8dense's W8A16 method; only proposals change | agent step 9.110→8.944 ms, prose 240→250 tok/s |
+| `DET=1` row sort (`patches/determinism`) | QSA top-k id sort as one in-place Triton launch per row (`torch.equal` to `torch.sort`) | 22.4→2.7 µs per call; `DET=1` now costs ~0.03 ms/step |
 
 MTP sweep (`results/mtp_acceptance.md`): extra draft positions cost about 1.3-1.4 ms per step, while acceptance per position falls to 0.66 / 0.27 / 0.08 (prose) and 0.89 / 0.61 / 0.23 (code).
 
@@ -272,6 +280,7 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 - `MNBT=16384`: only a 16K prompt gains (single chunk, 1.82→1.68 s); 64K and 131K are unchanged, and the KV pool shrinks 586K→477K. Kept 8192.
 - HC sequence parallel (`--enable-hc-sp`, built into the model): reduce-scatter/all-gather instead of all-reduce, and the hyper-connection work split across ranks. Slower on both axes: decode -15%, prefill -8% (`results/general_hcsp`).
 - `pov` with 4 splits instead of 2: no gain (64K 6.90 s both). Prefill is PCIe-bound (see section 5).
+- Round 4 (notes/speed-round4.md): local argmax in the MTP draft head (vLLM `use_local_argmax_reduction`, +0.08-0.13 ms/step); host all-gather cap 2 MB for the target logits (no gain); pipelined `pov` with 3/4 parts (slower than 2); moefast's fused GEMM+routing kernel at M=3-4 (+0.1 ms vs two kernels); layer-2 PLE kv_proj (already ~780 GB/s); shared-expert gate fusion (runs under Marlin on the aux stream); a small-M W4 GEMV to replace Marlin (Marlin gate_up is already 600-800 GB/s; Triton prototype 137-172 GB/s).
 - Process slips along the way: an unpinned `hf download --include` (fixed), and xet downloads stalling (used `HF_HUB_DISABLE_XET=1`).
 - **Machine crash at 17:25 (kernel panic; cause not confirmed).** At 17:23:43, while the benchmark server loaded, the NVIDIA driver failed a host-memory allocation (`NVRM: ... Out of memory [NV_ERR_NO_MEMORY] ... system_mem.c`). That was the only such failure in ~20 server loads that day. The server then served normally for ~2 minutes (MT-Bench, HumanEval, GSM8K finished); the journal stops at 17:25:45 with no panic record and no Xid, MCE or OOM-killer entries. Servers ran one at a time under the GPU lock (the previous one exited at 17:21:56). Each load peaks at ~50 GB of host memory (pinned n-gram table plus staging; 4-5 GB of it goes to swap) on a 59 GB box, so host-memory pressure was the first lead. Update: the panic screen showed `exitcode=0x0000000b`, i.e. "Attempted to kill init" with PID 1 (systemd) killed by SIGSEGV. The OOM killer uses SIGKILL and never targets PID 1, so this points to memory corruption under heavy pinned-memory load (RAM stability, e.g. EXPO/overclock, or a driver bug) more than to plain exhaustion; boot -3 (2026-12-03 21:12) also ended without a clean shutdown. Not resolved; a memtest at the current BIOS settings is the next check. `launch/serve.sh` now refuses, even with `FORCE=1`, to start while another container from the image runs, or when MemAvailable is below 45 GiB (`MIN_HOST_GIB`). Long runs now log memory every 2 s to disk.
 
@@ -281,7 +290,7 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 cd ~/ai/qwen4-35b-3090
 launch/general.sh            # or launch/agent.sh / launch/long1m.sh; stock: launch/serve.sh; stop: launch/stop.sh
 docker logs -f qwen4-w4a16   # ready in ~60-90 s ("OpenAI server is ready")
-scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,draftw8,qsa86,w8dense,pov"
+scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast"
 python3 scripts/table.py mtp1_bf16kv_ram final3_general final3_agent mylabel
 ```
 
@@ -289,8 +298,8 @@ Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are 
 
 ## 10. Next steps (by expected value)
 
-1. **Cross-layer prefill pipelining.** `pov` hides part of the all-reduce, but per layer the transfer (~14.9 GB/s, PCIe x8) exceeds the HC + MoE compute that can cover it. Further overlap means running the next layer's attention on token part 0 while part 1's MoE all-reduce is in flight. That needs per-part attention metadata (what vLLM's DBO micro-batching does, rejected for Qwen4 PLE/QSA today). Expected up to ~15-20% more on cold TTFT. Lossy alternative: all-reduce in FP8/int8 with per-row scales, halving PCIe bytes (numerics gate needed).
-2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
-3. **Marlin MoE and the remaining decode overhead**: Marlin MoE (~1.3 ms/step) and the hostar all-reduces (~1 ms/step) now dominate decode. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
-4. Make `DET=1` free: fold router GEMV, top-k, and a deterministic align into one small-M kernel (faster than the stock 4-kernel chain), then make it default. Report the align/Marlin placement sensitivity upstream.
+1. **Split the attention core per part in prefill.** After round 4's pipelining, a 24K prefill still idles ~280 ms waiting for the first part's attention all-reduce right after `out_proj` (`results/profile/prefill_pp2_rank0.md`), because nothing else in the layer is independent of it. Running GDN's chunk scan per half (state hand-off as in chunked prefill) and QSA per query half would let part 1's attention overlap part 0's transfer: up to ~10-12% more cold TTFT. Needs per-part attention metadata (what vLLM's DBO does, rejected for Qwen4 PLE/QSA).
+2. **Multi-row QSA prefill kernel** (`patches/qsamr`, in progress): one CTA per query row streams ~2 MB of selected K/V per row; sharing tiles across adjacent rows with tensor cores targets ~2x on a kernel that is ~12% of prefill.
+3. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
+4. **Remaining decode launch tax**: fold `hc_combine_norm` into hcfuse (~0.15 ms/step), fuse causal_conv1d_update + gated norm into gdn86, Marlin down + act + moe_sum (~0.25 ms), vocab-parallel sampling without the logits all-gather (D5: ~0.13 ms general / ~0.33 ms agent), a lower-overhead LL format so the 32 KB agent all-reduces also take the LL path. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
 5. Calibrated quantization (GPTQ/AutoRound on the experts) instead of RTN, once transformers supports qwen4 calibration; current NLL already matches Qwen's FP8 within noise.

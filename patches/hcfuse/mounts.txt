@@ -1,0 +1,4 @@
+# opt-in fused HC mix for 1 <= M <= 16 tokens on sm_86 (QWEN4_HCFUSE=1, see env). Only fuses HC linears that
+# carry w8dense int8 weights (needs skinny86 + w8dense with "hc" in QWEN4_W8); anything else takes the stock path.
+hyperconnection.py /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/hyperconnection.py
+hcfuse.py /hcfuse/hcfuse.py

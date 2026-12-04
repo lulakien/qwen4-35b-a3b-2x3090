@@ -1,0 +1,85 @@
+--- ../../ref/vllm-image/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-03 15:37:01.000000000 +0300
++++ hyperconnection.py	2026-12-04 18:52:18.606116198 +0300
+@@ -56,6 +56,19 @@
+     hc_up_gate_mix_triton_supported,
+ )
+ 
++# sm86 patch (opt-in, QWEN4_HCFUSE=1): fused HC mix for 1 <= M <= 16 tokens with w8dense int8 weights
++# (down+inject GEMV -> silu -> up GEMV -> sigmoid-gated mean in one Triton launch, /hcfuse/hcfuse.py). The
++# (combine+)RMSNorm before it is unchanged; anything unsupported takes the stock path.
++_HCFUSE = None
++if (
++    __import__("os").environ.get("QWEN4_HCFUSE", "0") == "1"
++    and current_platform.get_device_capability() == (8, 6)
++):
++    import sys as _sys
++
++    _sys.path.insert(0, __import__("os").environ.get("QWEN4_HCFUSE_DIR", "/hcfuse"))
++    import hcfuse as _HCFUSE  # noqa: E402
++
+ 
+ # ---------------------------------------------------------------------------
+ # Gated-residual variant
+@@ -179,6 +192,40 @@
+                 torch.accelerator.current_device_index(),
+             )
+ 
++    def _hcfuse_mix(
++        self, xn: torch.Tensor
++    ) -> tuple[torch.Tensor, torch.Tensor | None] | None:
++        """sm86 patch: (block_input, injection) from the fused kernel, or None
++        to take the stock path (other M, bf16 weights, LoRA, batch invariance)."""
++        if _HCFUSE is None or envs.VLLM_BATCH_INVARIANT:
++            return None
++        if not 1 <= xn.shape[0] <= _HCFUSE.MAX_M:
++            return None
++        down = (
++            self.input_mix_weight_down_block_inject
++            if self.use_combine
++            else self.input_mix_weight_down
++        )
++        up = self.input_mix_weight_up
++        # LoRA wraps the modules (the wrapper has no w8_scale), as do other
++        # quant methods: only the w8dense int8 weights are fused.
++        if not isinstance(down, (MergedColumnParallelLinear, ReplicatedLinear)):
++            return None
++        if not isinstance(up, ReplicatedLinear):
++            return None
++        sd = getattr(down, "w8_scale", None)
++        su = getattr(up, "w8_scale", None)
++        if sd is None or su is None:
++            return None
++        n_inj = self.hc_count if self.use_combine else 0
++        if not _HCFUSE.supported(
++            xn, down.weight, up.weight, self.hc_count, self.hc_lowrank, n_inj
++        ):
++            return None
++        return _HCFUSE.hc_mix(
++            xn, down.weight, sd, up.weight, su, self.hc_count, self.hc_lowrank, n_inj
++        )
++
+     def _down_and_inject(
+         self, xn: torch.Tensor
+     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+@@ -249,6 +296,10 @@
+             self.hc_count,
+         )
+ 
++        fused = self._hcfuse_mix(xn)
++        if fused is not None:
++            return hidden_states, *fused
++
+         lowrank, injection = self._down_and_inject(xn)
+         block_input = self._up_gate_mix(lowrank, xn)
+ 
+@@ -276,6 +327,10 @@
+             self.hc_count,
+         )
+ 
++        fused = self._hcfuse_mix(xn)
++        if fused is not None:
++            return hidden_states, *fused
++
+         lowrank, injection = self._down_and_inject(xn)
+         block_input = self._up_gate_mix(lowrank, xn)
+ 

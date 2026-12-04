@@ -1,0 +1,81 @@
+--- ref/vllm-image/model_executor/layers/fused_moe/runner/moe_runner.py	2026-12-03 15:37:01.000000000 +0300
++++ patches/moefast/moe_runner.py	2026-12-04 19:29:03.382182695 +0300
+@@ -67,6 +67,13 @@
+ 
+ logger = init_logger(__name__)
+ 
++# [moefast] sm86 overlay (QWEN4_MOEFAST=1): for M <= 16 tokens the router GEMM + softmax top-k + Marlin
++# alignment run as one Triton kernel (deterministic route order); see /moefast/moefast.py.
++_moefast = None
++if __import__("os").environ.get("QWEN4_MOEFAST", "0") == "1":
++    __import__("sys").path.insert(0, __import__("os").environ.get("QWEN4_MOEFAST_DIR", "/moefast"))
++    import moefast as _moefast  # noqa: E402
++
+ 
+ def register_layer_for_moe_forward_op(
+     vllm_config: VllmConfig,
+@@ -681,7 +688,8 @@
+         else:
+             assert hidden_states_scale is None
+             # Modular kernels: select experts first, then call routed_experts
+-            topk_weights, topk_ids = self.router.select_experts(
++            mf = self.__dict__.pop("_moefast_topk", None)  # [moefast] routed in _forward_impl
++            topk_weights, topk_ids = mf if mf is not None else self.router.select_experts(
+                 hidden_states=hidden_states,
+                 router_logits=router_logits,
+                 topk_indices_dtype=self._quant_method.topk_indices_dtype,
+@@ -1003,6 +1011,10 @@
+                 router_logits = dispatch_unquantized_gemm()(
+                     self, hidden_states, self._combined_gate_weight, None
+                 )
++            elif _moefast is not None and (
++                mf := _moefast.runner_route(self, hidden_states)
++            ) is not None:
++                self.__dict__["_moefast_topk"] = mf  # router_logits stays unused
+             else:
+                 router_logits, _ = self.gate(hidden_states)
+ 
+--- ref/vllm-image/model_executor/layers/fused_moe/experts/marlin_moe.py	2026-12-03 15:37:01.000000000 +0300
++++ patches/moefast/marlin_moe.py	2026-12-04 18:56:01.320883674 +0300
+@@ -55,6 +55,13 @@
+ from vllm.platforms import current_platform
+ from vllm.scalar_type import ScalarType, scalar_types
+ 
++# [moefast] sm86 overlay (QWEN4_MOEFAST=1): take the alignment the fused router already wrote (M <= 16), else
++# detalign's deterministic layout; see /moefast/moefast.py.
++_moefast = None
++if __import__("os").environ.get("QWEN4_MOEFAST", "0") == "1":
++    __import__("sys").path.insert(0, __import__("os").environ.get("QWEN4_MOEFAST_DIR", "/moefast"))
++    import moefast as _moefast  # noqa: E402
++
+ 
+ def _fused_marlin_moe(
+     hidden_states: torch.Tensor,
+@@ -310,13 +317,21 @@
+         if M * topk / E / block_size_m < 0.9:
+             break
+ 
+-    sorted_token_ids, expert_ids, num_tokens_post_padded = moe_align_block_size(
+-        topk_ids,
+-        block_size_m,
+-        global_num_experts,
+-        expert_map,
+-        ignore_invalid_experts=True,
++    mf = (
++        None
++        if _moefast is None
++        else _moefast.align(topk_ids, block_size_m, global_num_experts, expert_map)
+     )
++    if mf is not None:
++        sorted_token_ids, expert_ids, num_tokens_post_padded = mf
++    else:
++        sorted_token_ids, expert_ids, num_tokens_post_padded = moe_align_block_size(
++            topk_ids,
++            block_size_m,
++            global_num_experts,
++            expert_map,
++            ignore_invalid_experts=True,
++        )
+ 
+     assert activation is not None
+     moe_output = _fused_marlin_moe(

@@ -564,6 +564,8 @@ class DFlash2Qwen3ForCausalLM(DFlashQwen3ForCausalLM):
             soft_cap=softcap if softcap > 0 else None,
         )
 
+        _draft_w8_body(self)  # [draftw8-body] opt-in, see below
+
     def compute_candidates(
         self, hidden_states: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
@@ -618,3 +620,39 @@ def _draft_w8_head(model: torch.nn.Module):
             "DFlash2 draft lm_head: int8 W8A16 copy %s (%.0f MB)", tuple(q.shape), q.numel() / 1e6
         )
     return head
+
+
+# [draftw8-body] sm86 patch (opt-in, QWEN4_DRAFT_BODY_W8=1, needs skinny86 + w8dense loaded): the drafter's own
+# dense projections (decoder layers, fc, selector) use the int8 per-channel W8A16 method of the target's
+# w8dense (skinny plans at M <= 16). Like the draft lm_head: only the proposals change; verification by the
+# target keeps outputs exact. Set at init, so vLLM's post-load processing quantizes them once.
+def _draft_w8_body(model: torch.nn.Module) -> None:
+    if __import__("os").environ.get("QWEN4_DRAFT_BODY_W8", "0") != "1":
+        return
+    import logging
+
+    log = logging.getLogger(__name__)
+    try:
+        from vllm.model_executor.layers.linear import LinearBase, UnquantizedLinearMethod
+        from vllm.models.qwen4_exp.nvidia import low_latency_gemm as llg
+    except Exception as e:  # noqa: BLE001
+        log.warning("DFlash2 draft body W8: unavailable (%s)", e)
+        return
+    if getattr(llg, "_W8", None) is None:
+        log.warning("DFlash2 draft body W8: w8dense not active (QWEN4_W8 unset), skipped")
+        return
+    n = 0
+    for name, child in model.named_modules():
+        w = getattr(child, "weight", None)
+        if (
+            isinstance(child, LinearBase)
+            and not name.endswith("qkv_proj")  # read raw by the fused context-K/V GEMM (qwen3_dflash)
+            and type(child.quant_method) is UnquantizedLinearMethod
+            and w is not None
+            and w.dim() == 2
+            and w.dtype == torch.bfloat16
+        ):
+            child.quant_method = llg.Qwen4ExpW8LinearMethod()
+            n += 1
+    log.warning("DFlash2 draft body W8: int8 W8A16 on %d linear modules", n)
+

@@ -118,6 +118,14 @@ _POV = os.environ.get("QWEN4_PREFILL_OVERLAP", "0") == "1"
 _POV_MIN_TOKENS = int(os.environ.get("QWEN4_POV_MIN_TOKENS", "1024"))
 _POV_SPLITS = max(2, int(os.environ.get("QWEN4_POV_SPLITS", "2")))
 _POV_LAYERS: dict[str, nn.Module] = {}
+# [pov-pipe] Cross-layer pipelining (QWEN4_POV_PIPE=1): the tail also runs the next layer's attention
+# HC combine_and_mix per part, right after that part's MoE all-reduce finishes, instead of waiting for
+# every part. The next layer then gets (placeholder, mixed block_input, placeholder) and its per-part
+# hidden streams / injections through _POV_CARRY, and skips its own combine_and_mix.
+_POV_PIPE = _POV and os.environ.get("QWEN4_POV_PIPE", "0") == "1"
+_POV_NEXT: dict[str, nn.Module] = {}
+_POV_CARRY: dict[str, tuple] = {}
+_POV_STATE = {"active": False}
 
 
 def _pov_ce():
@@ -142,7 +150,13 @@ def _pov_tail(
     step = -(-n // k)
     bounds = [(i, min(i + step, n)) for i in range(0, n, step)]
     ce = _pov_ce() if n >= _POV_MIN_TOKENS else None
-    if ce is None or not all(ce.eligible(attn_partial[a:b]) for a, b in bounds):
+    # [pov-pipe] the previous layer's tail already mixed this layer's input per part
+    carry = _POV_CARRY.pop(layer_name, None)
+    plain = ce is None or not all(ce.eligible(attn_partial[a:b]) for a, b in bounds)
+    if carry is not None and (plain or carry[2] != bounds):
+        hidden_states, injection = torch.cat(carry[0]), torch.cat(carry[1])
+        carry = None
+    if plain:
         attn_out = all_reduce(attn_partial)
         hidden_states, block_input, injection = mlp_hc.combine_and_mix(
             hidden_states, attn_out, injection
@@ -156,17 +170,77 @@ def _pov_tail(
     # ranks; at most 2 * splits calls share the slot ring, see cear.SLOTS.
     attn_h = [ce.start(attn_partial[a:b]) for a, b in bounds]
     hs, moe, inj = [], [], []
-    for (a, b), h in zip(bounds, attn_h):
+    for i, ((a, b), h) in enumerate(zip(bounds, attn_h)):
         hs_i, bi_i, inj_i = mlp_hc.combine_and_mix(
-            hidden_states[a:b], ce.finish(h), injection[a:b]
+            carry[0][i] if carry else hidden_states[a:b],
+            ce.finish(h),
+            carry[1][i] if carry else injection[a:b],
         )
         m_i = layer.mlp(bi_i)
         hs.append(hs_i)
         inj.append(inj_i)
         moe.append(ce.start(m_i) if moe_partial else m_i)
+    nxt = _POV_NEXT.get(layer_name) if _POV_STATE["active"] and moe_partial else None
+    if nxt is not None:
+        # [pov-pipe] mix part i into the next layer's attention input as soon as its MoE all-reduce
+        # lands, so part i+1's transfer overlaps part i's HC work (per-token math, same kernels).
+        attn_hc = nxt.attn_hyper_connection
+        pre = _pov_pre_alloc(nxt, n, attn_partial)
+        hs2, bi2, inj2 = [], [], []
+        for i, h in enumerate(moe):
+            hs_i, bi_i, inj_i = attn_hc.combine_and_mix(hs[i], ce.finish(h), inj[i])
+            if pre is not None:
+                a, b = bounds[i]
+                la = nxt.linear_attn
+                _pov_linear_into(la.in_proj_qkvz, bi_i, pre[0][a:b])
+                _pov_linear_into(la.in_proj_ba, bi_i, pre[1][a:b])
+            hs2.append(hs_i)
+            bi2.append(bi_i)
+            inj2.append(inj_i)
+        if pre is not None:
+            nxt.linear_attn._pov_pre = pre
+        _POV_CARRY[nxt._pov_name] = (hs2, inj2, bounds)
+        # hidden_states / injection travel as parts in _POV_CARRY; the returned ones are placeholders
+        return hs2[0], torch.cat(bi2), inj2[0]
     if moe_partial:
         moe = [ce.finish(h) for h in moe]
     return torch.cat(hs), torch.cat(moe), torch.cat(inj)
+
+
+_POV_PRE = _POV_PIPE and os.environ.get("QWEN4_POV_PRE", "0") == "1"
+
+
+def _pov_pre_alloc(nxt: nn.Module, n: int, like: torch.Tensor):
+    """[pov-pre] Output buffers for the next GDN layer's input projections, filled per part in the
+    tail and consumed by its forward_cuda (gdn86 overlay), or None when not applicable."""
+    if not _POV_PRE or nxt.layer_type != "linear_attention":
+        return None
+    la = nxt.linear_attn
+    if getattr(la, "_forward_method", None) is None or la._forward_method.__name__ != "forward_cuda":
+        return None
+    if not hasattr(la, "_pov_pre"):  # only the gdn86 overlay's forward_cuda consumes it
+        return None
+    for m in (la.in_proj_qkvz, la.in_proj_ba):
+        if getattr(m, "bias", None) is not None or getattr(m, "weight", None) is None:
+            return None
+    return (
+        like.new_empty((n, la.in_proj_qkvz.weight.shape[0])),
+        like.new_empty((n, la.in_proj_ba.weight.shape[0])),
+    )
+
+
+def _pov_linear_into(mod: nn.Module, x: torch.Tensor, out: torch.Tensor) -> None:
+    """out = mod(x) for an unbiased linear, written straight into a row slice (no cat afterwards).
+    Same GEMM as the prefill path: w8dense dequantizes and calls cuBLAS, bf16 calls cuBLAS."""
+    w = mod.weight
+    if w.dtype == torch.int8 and hasattr(mod, "w8_scale"):
+        from vllm.models.qwen4_exp.nvidia import low_latency_gemm as llg
+
+        torch.mm(x, llg._W8.dequant(w, mod.w8_scale).t(), out=out)
+    elif w.dtype == x.dtype and x.shape[0] > 64:
+        torch.mm(x, w.t(), out=out)
+    else:
+        out.copy_(mod(x)[0])
 
 
 def _pov_tail_fake(
@@ -517,7 +591,12 @@ class Qwen4ExpDecoderLayer(nn.Module):
             )
 
         # Fuse a pending combine with this HC module's mix when possible.
-        if prev_block_output is not None:
+        if self._pov and self._pov_name in _POV_CARRY:
+            # [pov-pipe] already mixed per part by the previous layer's tail
+            block_input, injection = prev_block_output, prev_injection
+            if aux_out is not None and _T2W_TAP_MODE == "streams_mean":
+                hidden_states = torch.cat(_POV_CARRY[self._pov_name][0])
+        elif prev_block_output is not None:
             hidden_states, block_input, injection = attn_hc.combine_and_mix(
                 hidden_states, prev_block_output, prev_injection
             )
@@ -533,6 +612,8 @@ class Qwen4ExpDecoderLayer(nn.Module):
             )
         if self.layer_type == "linear_attention":
             attn_out = self.linear_attn(hidden_states=block_input)
+            if getattr(self.linear_attn, "_pov_pre", None) is not None:  # [pov-pre] never outlive a call
+                self.linear_attn._pov_pre = None
         elif self.layer_type in _QSA_LAYER_TYPES:
             attn_out = self.self_attn(
                 hidden_states=block_input,
@@ -685,6 +766,11 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
         self.start_layer, self.end_layer, self.layers = make_layers(
             config.num_hidden_layers, get_layer, prefix=f"{prefix}.layers"
         )
+        if _POV_PIPE:  # [pov-pipe] next-layer links; never into a PLE layer (it materializes first)
+            seq = list(self.layers[self.start_layer : self.end_layer])
+            for cur, nxt in zip(seq, seq[1:]):
+                if getattr(cur, "_pov", False) and getattr(nxt, "_pov", False) and nxt.ple is None:
+                    _POV_NEXT[cur._pov_name] = nxt
         self.fused_shared_expert_layers = get_fused_shared_expert_layers(
             self,
             Qwen4ExpSparseMoeBlock,
@@ -813,6 +899,9 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
                 ngram_context,
             )
         aux_hidden_states: list[torch.Tensor] = []  # [t2w-dflash-taps]
+        # [pov-pipe] deepstack adds to the materialized streams after a layer, so it stays unpipelined
+        _POV_CARRY.clear()
+        _POV_STATE["active"] = _POV_PIPE and deepstack_input_embeds is None
         for layer_idx, layer in islice(
             enumerate(self.layers), self.start_layer, self.end_layer
         ):

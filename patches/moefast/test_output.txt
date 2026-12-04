@@ -1,0 +1,152 @@
+# test_moefast.py (2026-12-04, GPU 1 RTX 3090, image from launch/image.env, QWEN4_MOEFAST=1, patched moe_runner.py + marlin_moe.py mounted)
+{"info": "router weights", "layers": 41, "shape": [256, 2048], "dtype": "torch.bfloat16", "moefast_enabled": true}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 1, "ok": true, "rows": 280, "ids_eq": 280, "w_bits_eq": 280, "calls": 280, "fused_calls": 0, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 0, "padded_rows": 0}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 2, "ok": true, "rows": 560, "ids_eq": 560, "w_bits_eq": 560, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 808, "padded_rows": 80}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 3, "ok": true, "rows": 840, "ids_eq": 840, "w_bits_eq": 840, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 1296, "padded_rows": 80}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 4, "ok": true, "rows": 1120, "ids_eq": 1120, "w_bits_eq": 1120, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 1464, "padded_rows": 80}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 6, "ok": true, "rows": 1680, "ids_eq": 1680, "w_bits_eq": 1680, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 1947, "padded_rows": 160}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 8, "ok": true, "rows": 2240, "ids_eq": 2240, "w_bits_eq": 2240, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 2820, "padded_rows": 160}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 9, "ok": true, "rows": 2520, "ids_eq": 2520, "w_bits_eq": 2520, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 3005, "padded_rows": 240}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 12, "ok": true, "rows": 3360, "ids_eq": 3360, "w_bits_eq": 3360, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 4116, "padded_rows": 320}
+{"test": "a+b exactness/layout (skinny86 and cuBLAS gate)", "M": 16, "ok": true, "rows": 4480, "ids_eq": 4480, "w_bits_eq": 4480, "calls": 280, "fused_calls": 140, "layout_ref": 280, "layout_detalign": 280, "layout_stock": 280, "multi_route_segments": 5577, "padded_rows": 400}
+{"test": "fused kernel logits == skinny86.skinny_gemm (bf16 bitwise), M = 2..16", "ok": true, "fused_warps": {"4": 4}, "skinny86_warps": 2}
+{"test": "b large-M align() = detalign kernel", "M": 17, "nopad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}, "pad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}}
+{"test": "b large-M align() = detalign kernel", "M": 24, "nopad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}, "pad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}}
+{"test": "b large-M align() = detalign kernel", "M": 48, "nopad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}, "pad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}}
+{"test": "b large-M align() = detalign kernel", "M": 128, "nopad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}, "pad": {"bs": 8, "contract": true, "stock_sets": true, "repeat20": true}}
+{"test": "b large-M align() = detalign kernel", "M": 512, "nopad": {"bs": 32, "contract": true, "stock_sets": true, "repeat20": true}, "pad": {"bs": 32, "contract": true, "stock_sets": true, "repeat20": true}}
+{"test": "b large-M align() = detalign kernel", "M": 2048, "nopad": {"bs": 64, "contract": true, "stock_sets": true, "repeat20": true}, "pad": {"bs": 64, "contract": true, "stock_sets": true, "repeat20": true}}
+{"test": "b large-M align() = detalign kernel", "M": 8192, "nopad": {"bs": 64, "contract": true, "stock_sets": true, "repeat20": true}, "pad": {"bs": 64, "contract": true, "stock_sets": true, "repeat20": true}}
+{"info": "original detalign kernel on padding ids (-1)", "contract": true, "stock_sets": true}
+{"test": "stash hand-off", "ok": true}
+{"test": "c repeat20 + graph replay (4 layers/graph, 30 inputs x 3 replays, random padding)", "M": 1, "fused": false, "repeat20": true, "graph_replay_bit_identical": true}
+{"test": "c repeat20 + graph replay (4 layers/graph, 30 inputs x 3 replays, random padding)", "M": 3, "fused": true, "repeat20": true, "graph_replay_bit_identical": true}
+{"test": "c repeat20 + graph replay (4 layers/graph, 30 inputs x 3 replays, random padding)", "M": 8, "fused": true, "repeat20": true, "graph_replay_bit_identical": true}
+{"test": "c repeat20 + graph replay (4 layers/graph, 30 inputs x 3 replays, random padding)", "M": 16, "fused": true, "repeat20": true, "graph_replay_bit_identical": true}
+{"test": "c concurrent streams (per-stream scratch/counters)", "ok": true}
+{"info": "patched vLLM modules loaded (same moefast module object)", "moe_runner_hook": true, "marlin_moe_hook": true}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 1, "path": "gate+kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 3, "path": "fused", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 4, "path": "fused", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 8, "path": "gate+kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 12, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 16, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 24, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "skinny86", "M": 64, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 1, "path": "gate+kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 3, "path": "gate+kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 4, "path": "gate+kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 8, "path": "gate+kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 12, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 16, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 24, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "e end-to-end runner_route -> patched fused_marlin_moe", "gate": "cuBLAS", "M": 64, "path": "stock router + align() detalign kernel", "out_eq_stock_topk_plus_detalign": true, "repeat20": true, "graph_replay": true, "stock_cuda_align_distinct_outputs_in_20_runs": 1}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "stock: skinny86 gate + topk_softmax + moe_align (CUDA, 2 kernels)", "min": 10.44, "median": 10.81}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "stock: cuBLAS gate + topk_softmax + moe_align", "min": 10.43, "median": 10.44}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "stock router (skinny86 gate) + detalign", "min": 7.91, "median": 7.92}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "stock router (cuBLAS gate) + detalign", "min": 7.91, "median": 7.91}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "MOEFAST AS SHIPPED, skinny86 on: skinny86 gate + 1 kernel", "min": 6.31, "median": 6.32}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "moefast skinny86 gate + 1 kernel", "min": 6.31, "median": 6.31}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "moefast without skinny86 (cuBLAS gate + 1 kernel)", "min": 6.31, "median": 6.31}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "  gate GEMM alone (skinny86)", "min": 3.32, "median": 3.32}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "  topk_softmax + moe_align alone (stock)", "min": 7.12, "median": 7.13}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "  topk_softmax + detalign alone", "min": 4.59, "median": 4.6}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 1, "chain": "  moefast routing kernel alone (on given logits)", "min": 3.0, "median": 3.0}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "stock: skinny86 gate + topk_softmax + moe_align (CUDA, 2 kernels)", "min": 10.77, "median": 10.77}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "stock: cuBLAS gate + topk_softmax + moe_align", "min": 11.89, "median": 11.9}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "stock router (skinny86 gate) + detalign", "min": 8.26, "median": 8.26}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "stock router (cuBLAS gate) + detalign", "min": 9.44, "median": 9.44}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "MOEFAST AS SHIPPED, skinny86 on: 1 fused kernel", "min": 6.62, "median": 6.62}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "moefast skinny86 gate + 1 kernel", "min": 6.83, "median": 6.84}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "moefast without skinny86 (cuBLAS gate + 1 kernel)", "min": 7.95, "median": 7.96}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "moefast 1 fused kernel (forced)", "min": 6.62, "median": 6.62}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "  gate GEMM alone (skinny86)", "min": 3.56, "median": 3.56}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "  topk_softmax + moe_align alone (stock)", "min": 7.21, "median": 7.21}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "  topk_softmax + detalign alone", "min": 4.7, "median": 4.7}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 3, "chain": "  moefast routing kernel alone (on given logits)", "min": 3.29, "median": 3.29}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "stock: skinny86 gate + topk_softmax + moe_align (CUDA, 2 kernels)", "min": 10.77, "median": 10.77}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "stock: cuBLAS gate + topk_softmax + moe_align", "min": 11.89, "median": 11.89}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "stock router (skinny86 gate) + detalign", "min": 8.31, "median": 8.31}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "stock router (cuBLAS gate) + detalign", "min": 9.45, "median": 9.45}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "MOEFAST AS SHIPPED, skinny86 on: 1 fused kernel", "min": 6.65, "median": 6.65}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "moefast skinny86 gate + 1 kernel", "min": 6.88, "median": 6.89}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "moefast without skinny86 (cuBLAS gate + 1 kernel)", "min": 8.01, "median": 8.01}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "moefast 1 fused kernel (forced)", "min": 6.65, "median": 6.65}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "  gate GEMM alone (skinny86)", "min": 3.57, "median": 3.58}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "  topk_softmax + moe_align alone (stock)", "min": 7.18, "median": 7.18}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "  topk_softmax + detalign alone", "min": 4.73, "median": 4.73}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 4, "chain": "  moefast routing kernel alone (on given logits)", "min": 3.32, "median": 3.32}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "stock: skinny86 gate + topk_softmax + moe_align (CUDA, 2 kernels)", "min": 10.77, "median": 10.77}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "stock: cuBLAS gate + topk_softmax + moe_align", "min": 11.9, "median": 11.9}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "stock router (skinny86 gate) + detalign", "min": 8.54, "median": 8.54}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "stock router (cuBLAS gate) + detalign", "min": 9.66, "median": 9.66}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "MOEFAST AS SHIPPED, skinny86 on: skinny86 gate + 1 kernel", "min": 7.68, "median": 7.68}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "moefast skinny86 gate + 1 kernel", "min": 7.68, "median": 7.68}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "moefast without skinny86 (cuBLAS gate + 1 kernel)", "min": 8.83, "median": 8.83}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "moefast 1 fused kernel (forced)", "min": 8.45, "median": 8.46}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "  gate GEMM alone (skinny86)", "min": 3.65, "median": 3.65}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "  topk_softmax + moe_align alone (stock)", "min": 7.15, "median": 7.16}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "  topk_softmax + detalign alone", "min": 4.93, "median": 4.93}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 8, "chain": "  moefast routing kernel alone (on given logits)", "min": 4.07, "median": 4.07}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "stock: skinny86 gate + topk_softmax + moe_align (CUDA, 2 kernels)", "min": 10.94, "median": 10.94}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "stock: cuBLAS gate + topk_softmax + moe_align", "min": 12.14, "median": 12.14}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "stock router (skinny86 gate) + detalign", "min": 8.75, "median": 8.75}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "stock router (cuBLAS gate) + detalign", "min": 9.93, "median": 9.93}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "MOEFAST AS SHIPPED, skinny86 on: stock router (skinny86 gate) + detalign kernel", "min": 8.75, "median": 8.76}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "moefast skinny86 gate + 1 kernel", "min": 10.1, "median": 10.1}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "moefast without skinny86 (cuBLAS gate + 1 kernel)", "min": 11.41, "median": 11.42}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "moefast 1 fused kernel (forced)", "min": 13.72, "median": 13.74}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "  gate GEMM alone (skinny86)", "min": 3.78, "median": 3.79}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "  topk_softmax + moe_align alone (stock)", "min": 7.21, "median": 7.21}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "  topk_softmax + detalign alone", "min": 5.0, "median": 5.0}
+{"test": "d timing (us per layer, graph of 40 layers)", "M": 16, "chain": "  moefast routing kernel alone (on given logits)", "min": 6.35, "median": 6.36}
+{"test": "d Marlin MoE (routing + gate_up + act + down + sum), random int4 experts", "M": 1, "distinct_experts": 8.0, "us_per_layer": 27.11, "weight_GBps": 261.1}
+{"test": "d Marlin MoE (routing + gate_up + act + down + sum), random int4 experts", "M": 3, "distinct_experts": 22.6, "us_per_layer": 43.79, "weight_GBps": 457.1}
+{"test": "d Marlin MoE (routing + gate_up + act + down + sum), random int4 experts", "M": 8, "distinct_experts": 54.6, "us_per_layer": 84.25, "weight_GBps": 573.6}
+{"test": "d Marlin MoE (routing + gate_up + act + down + sum), random int4 experts", "M": 16, "distinct_experts": 93.1, "us_per_layer": 125.69, "weight_GBps": 655.5}
+ALL_OK
+
+# test_moefast_subnormal.py
+{
+ "gap80": {
+  "ids_eq": true,
+  "w_eq": true,
+  "stock_min_w": 8.579665939262279e-36,
+  "n_subnormal_stock": 0,
+  "max_abs_w_diff": 0.0
+ },
+ "gap88": {
+  "ids_eq": true,
+  "w_eq": true,
+  "stock_min_w": 2.8781563431444926e-39,
+  "n_subnormal_stock": 16,
+  "max_abs_w_diff": 0.0
+ },
+ "gap95": {
+  "ids_eq": true,
+  "w_eq": true,
+  "stock_min_w": 2.6246320236803824e-42,
+  "n_subnormal_stock": 24,
+  "max_abs_w_diff": 0.0
+ },
+ "gap100": {
+  "ids_eq": true,
+  "w_eq": true,
+  "stock_min_w": 1.8216880036222622e-44,
+  "n_subnormal_stock": 24,
+  "max_abs_w_diff": 0.0
+ },
+ "gap120": {
+  "ids_eq": true,
+  "w_eq": true,
+  "stock_min_w": 0.17487771809101105,
+  "n_subnormal_stock": 0,
+  "max_abs_w_diff": 0.0
+ }
+}
+
+# phase2_probe.py (notes/moefast.md section 6)
+{"test": "layout: closed-form decode of gptq_marlin_moe_repack output", "weights_equal": true, "scales_equal": true, "words_shape": [3, 128, 1024]}
+{"test": "gate_up GEMV on Marlin layout (prototype, no act, partials not reduced)", "M": 3, "distinct_experts": 22, "max_abs_ref": 5.507, "err_vs_fp64_triton_fp32": 6.241025403141975e-07, "err_vs_fp64_marlin": 0.018295719113666564, "max_abs_triton_minus_marlin": 0.02055072784423828, "marlin_gate_up_us": 21.52, "marlin_GBps": 602.9, "marlin_down_us": 13.54, "marlin_down_GBps": 479.3, "triton_split2_us": 89.05, "triton_split2_GBps": 145.7, "triton_split4_us": 78.01, "triton_split4_GBps": 166.3, "triton_split8_us": 75.55, "triton_split8_GBps": 171.8}
+{"test": "gate_up GEMV on Marlin layout (prototype, no act, partials not reduced)", "M": 8, "distinct_experts": 57, "max_abs_ref": 7.047, "err_vs_fp64_triton_fp32": 1.0028015822172165e-06, "err_vs_fp64_marlin": 0.01862324750982225, "max_abs_triton_minus_marlin": 0.021051406860351562, "marlin_gate_up_us": 46.92, "marlin_GBps": 716.5, "marlin_down_us": 29.43, "marlin_down_GBps": 571.2, "triton_split2_us": 217.13, "triton_split2_GBps": 154.8, "triton_split4_us": 206.05, "triton_split4_GBps": 163.2, "triton_split8_us": 204.43, "triton_split8_GBps": 164.5}
+{"test": "gate_up GEMV on Marlin layout (prototype, no act, partials not reduced)", "M": 16, "distinct_experts": 106, "max_abs_ref": 5.819, "err_vs_fp64_triton_fp32": 6.559130270034075e-07, "err_vs_fp64_marlin": 0.01750129775609821, "max_abs_triton_minus_marlin": 0.02161121368408203, "marlin_gate_up_us": 78.23, "marlin_GBps": 799.2, "marlin_down_us": 43.36, "marlin_down_GBps": 721.0, "triton_split2_us": 457.99, "triton_split2_GBps": 136.5, "triton_split4_us": 459.1, "triton_split4_GBps": 136.2, "triton_split8_us": 471.63, "triton_split8_GBps": 132.6}

@@ -1,0 +1,50 @@
+hcfuse cfg: (32, 128, 16, 32, 4, 4, 0)
+modules: model.language_model.layers.0.attn_hyper_connection down(272, 8192), model.language_model.layers.0.mlp_hyper_connection down(272, 8192), model.language_model.layers.13.attn_hyper_connection down(272, 8192), model.language_model.layers.13.mlp_hyper_connection down(272, 8192), model.language_model.layers.26.attn_hyper_connection down(272, 8192), model.language_model.layers.26.mlp_hyper_connection down(272, 8192), model.language_model.layers.39.attn_hyper_connection down(272, 8192), model.language_model.layers.39.mlp_hyper_connection down(272, 8192), model.language_model.hyper_connection_mixer down(256, 8192), mtp.hyper_connection_mixer down(256, 8192)
+== (a) accuracy vs fp64 reference (same int8 weights), all modules, per M
+M | out max|err| fused / unfused | out rel-RMS fused / unfused | inj max|err| fused / unfused | out bitwise-equal fused==unfused
+ 1 | 1.106e-01 / 1.106e-01 | 2.206e-03 / 2.206e-03 | 5.149e-02 / 5.149e-02 | 1.0000
+ 2 | 7.905e-02 / 7.905e-02 | 2.077e-03 / 2.077e-03 | 2.594e-02 / 2.594e-02 | 1.0000
+ 3 | 1.147e-01 / 1.147e-01 | 2.146e-03 / 2.146e-03 | 2.093e-02 / 2.093e-02 | 1.0000
+ 4 | 1.214e-01 / 1.214e-01 | 2.083e-03 / 2.083e-03 | 5.307e-02 / 5.307e-02 | 0.9994
+ 5 | 8.126e-02 / 8.126e-02 | 1.978e-03 / 1.978e-03 | 5.074e-02 / 5.074e-02 | 0.9994
+ 6 | 6.419e-02 / 6.419e-02 | 2.069e-03 / 2.069e-03 | 2.639e-02 / 2.639e-02 | 0.9992
+ 7 | 1.495e-01 / 1.495e-01 | 1.967e-03 / 1.967e-03 | 2.545e-02 / 2.545e-02 | 1.0000
+ 8 | 1.072e-01 / 1.072e-01 | 2.093e-03 / 2.093e-03 | 2.944e-02 / 2.944e-02 | 0.9999
+ 9 | 1.195e-01 / 1.195e-01 | 2.087e-03 / 2.087e-03 | 5.205e-02 / 5.205e-02 | 1.0000
+10 | 1.072e-01 / 1.072e-01 | 1.978e-03 / 1.978e-03 | 3.904e-02 / 3.904e-02 | 1.0000
+11 | 9.313e-02 / 9.313e-02 | 2.041e-03 / 2.041e-03 | 3.002e-02 / 3.002e-02 | 1.0000
+12 | 1.168e-01 / 1.168e-01 | 2.037e-03 / 2.037e-03 | 5.557e-02 / 5.557e-02 | 1.0000
+13 | 1.663e-01 / 1.663e-01 | 1.954e-03 / 1.954e-03 | 5.395e-02 / 5.395e-02 | 1.0000
+14 | 1.227e-01 / 1.227e-01 | 2.021e-03 / 2.021e-03 | 5.280e-02 / 5.280e-02 | 1.0000
+15 | 1.205e-01 / 1.205e-01 | 2.080e-03 / 2.080e-03 | 5.583e-02 / 5.583e-02 | 1.0000
+16 | 2.561e-01 / 2.561e-01 | 2.105e-03 / 2.105e-03 | 5.147e-02 / 5.147e-02 | 1.0000
+== (b) determinism
+M= 1: 20 repeats identical=True  3 concurrent streams x20 identical=True  graph chain of 10 mixes x20 replays == eager: True
+M= 3: 20 repeats identical=True  3 concurrent streams x20 identical=True  graph chain of 10 mixes x20 replays == eager: True
+M= 8: 20 repeats identical=True  3 concurrent streams x20 identical=True  graph chain of 10 mixes x20 replays == eager: True
+M=16: 20 repeats identical=True  3 concurrent streams x20 identical=True  graph chain of 10 mixes x20 replays == eager: True
+== (c) patched GatedResidual (fused vs stock path through mix / combine_and_mix)
+model.language_model.layers.0.attn_hyper_connection M= 1: fused calls 2, max |fused - stock| / max|stock| = 1.58e-04
+model.language_model.layers.0.attn_hyper_connection M= 3: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.layers.0.attn_hyper_connection M=16: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.layers.0.attn_hyper_connection M=17: fused calls 0, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.layers.13.mlp_hyper_connection M= 1: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.layers.13.mlp_hyper_connection M= 3: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.layers.13.mlp_hyper_connection M=16: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.layers.13.mlp_hyper_connection M=17: fused calls 0, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.hyper_connection_mixer M= 1: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.hyper_connection_mixer M= 3: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.hyper_connection_mixer M=16: fused calls 2, max |fused - stock| / max|stock| = 0.00e+00
+model.language_model.hyper_connection_mixer M=17: fused calls 0, max |fused - stock| / max|stock| = 0.00e+00
+bf16-weight module: fused calls 0 (stock path)
+== (d) timing, us per mix (CUDA graph, rotating the 8 decoder modules' weights = 35 MB)
+| M | unfused 4 kernels | fused | fused 2-launch | combine_and_mix stock | combine_and_mix fused | speedup (combine_and_mix) |
+|---|---|---|---|---|---|---|
+| 1 | 12.06 | 8.92 | 11.38 | 13.93 | 10.86 | 1.28x |
+| 2 | 12.24 | 8.96 | 11.41 | 15.18 | 11.68 | 1.30x |
+| 3 | 13.25 | 9.90 | 12.29 | 15.20 | 11.90 | 1.28x |
+| 4 | 13.18 | 9.93 | 12.27 | 15.18 | 11.93 | 1.27x |
+| 8 | 13.85 | 10.29 | 12.48 | 15.66 | 12.26 | 1.28x |
+| 12 | 14.67 | 10.69 | 12.81 | 15.26 | 11.78 | 1.30x |
+| 16 | 13.54 | 10.32 | 12.52 | 15.39 | 12.30 | 1.25x |
+ALL OK

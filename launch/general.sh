@@ -5,5 +5,5 @@
 # pov = prefill all-reduce overlap (+8-9% cold prefill; must come after hostar_ce, and after dflash2 if used).
 # Any launch/serve.sh env var can still be overridden, e.g. MAXLEN=131072 launch/general.sh
 HERE=$(cd "$(dirname "$0")" && pwd)
-export MTP=${MTP:-2} MNBT=${MNBT:-8192} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,draftw8,qsa86,w8dense,pov}
+export MTP=${MTP:-2} MNBT=${MNBT:-8192} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast}
 exec "$HERE/serve.sh" "$@"

@@ -1,0 +1,16 @@
+system prompt 463 tokens; model_limit=262144
+[short] target=2048 user~1574 err=0.32%
+[short] warmup 1/1 done
+[short] rep 1/3: cold ttft=217ms prefill=9561 tok/s; warm ttft=61ms hits=2176 decode=307.6 tok/s AL=2.327272727272727
+[short] rep 2/3: cold ttft=218ms prefill=9572 tok/s; warm ttft=62ms hits=2176 decode=296.3 tok/s AL=2.245614035087719
+[short] rep 3/3: cold ttft=222ms prefill=9365 tok/s; warm ttft=64ms hits=2176 decode=290.9 tok/s AL=2.1982758620689653
+[16k] target=16384 user~15875 err=0.19%
+[16k] warmup 1/1 done
+[16k] rep 1/3: cold ttft=1609ms prefill=10183 tok/s; warm ttft=71ms hits=16320 decode=321.2 tok/s AL=2.4711538461538463
+[16k] rep 2/3: cold ttft=1607ms prefill=10196 tok/s; warm ttft=72ms hits=16320 decode=306.2 tok/s AL=2.3394495412844036
+[16k] rep 3/3: cold ttft=1614ms prefill=10156 tok/s; warm ttft=75ms hits=16320 decode=327.3 tok/s AL=2.5
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=6610ms prefill=9945 tok/s; warm ttft=117ms hits=65280 decode=312.1 tok/s AL=2.428571428571429
+[64k] rep 2/2: cold ttft=6615ms prefill=9937 tok/s; warm ttft=117ms hits=65280 decode=300.1 tok/s AL=2.3181818181818183
+wrote results/gen_pp3/agent_stream.json

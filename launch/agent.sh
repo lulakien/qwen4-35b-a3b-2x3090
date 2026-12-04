@@ -5,5 +5,5 @@
 # for BF16-exact dense weights pass OVERLAYS without it (see REPORT.md).
 # pov = prefill all-reduce overlap (+8-9% cold prefill; must come after hostar_ce and dflash2).
 HERE=$(cd "$(dirname "$0")" && pwd)
-export SPEC=${SPEC:-dflash2} MNBT=${MNBT:-8192} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,dflash2,draftw8,qsa86,w8dense,pov}
+export SPEC=${SPEC:-dflash2} MNBT=${MNBT:-8192} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast}
 exec "$HERE/serve.sh" "$@"

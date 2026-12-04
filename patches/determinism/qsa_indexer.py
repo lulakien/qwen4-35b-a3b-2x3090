@@ -29,6 +29,34 @@ _SORT_TOPK_IDS = os.environ.get("VLLM_QSA_TOPK_SORT", "0") == "1"
 
 
 @triton.jit
+def _sort_rows_desc_kernel(ptr, stride, n, N: tl.constexpr):
+    # one program per row: in-place descending sort (same values as torch.sort(descending=True))
+    row = tl.program_id(0).to(tl.int64)
+    offs = tl.arange(0, N)
+    mask = offs < n
+    x = tl.load(ptr + row * stride + offs, mask=mask, other=-2147483648)
+    x = tl.sort(x, descending=True)
+    tl.store(ptr + row * stride + offs, x, mask=mask)
+
+
+def _sort_rows_desc(block_indices: torch.Tensor) -> None:
+    """Replaces block_indices.copy_(block_indices.sort(dim=-1, descending=True).values): one
+    launch, no temporaries. Padding sorts last, so the first n sorted values are the row's own."""
+    rows, n = block_indices.shape
+    if (
+        rows == 0
+        or block_indices.dtype != torch.int32
+        or block_indices.stride(1) != 1
+        or n > 4096
+    ):
+        block_indices.copy_(block_indices.sort(dim=-1, descending=True).values)
+        return
+    _sort_rows_desc_kernel[(rows,)](
+        block_indices, block_indices.stride(0), n, N=triton.next_power_of_2(n), num_warps=4
+    )
+
+
+@triton.jit
 def _qsa_mqa_paged_uniform_kernel(
     q_ptr,
     k_cache_ptr,
@@ -620,7 +648,7 @@ def _topk(
         logits.shape[1],
     )
     if _SORT_TOPK_IDS:
-        block_indices.copy_(block_indices.sort(dim=-1, descending=True).values)
+        _sort_rows_desc(block_indices)
 
 
 def qsa_select_paged_decode(
