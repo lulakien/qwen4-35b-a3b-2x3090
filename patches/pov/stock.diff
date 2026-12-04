@@ -1,0 +1,284 @@
+--- a/vllm/models/qwen4_exp/nvidia/model.py
++++ b/vllm/models/qwen4_exp/nvidia/model.py
+@@ -5,6 +5,7 @@
+ from collections.abc import Iterable
+ from itertools import islice
+ 
++import os
+ import torch
+ from torch import nn
+ from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
+@@ -45,6 +46,10 @@
+     SupportsReplaySSM,
+     _require_is_multimodal,
+ )
++from vllm.model_executor.models.interfaces import (  # [t2w-dflash-taps]
++    EagleModelMixin,
++    SupportsEagle3,
++)
+ from vllm.model_executor.models.qwen3_5 import (
+     Qwen3_5ForConditionalGeneration,
+     Qwen3_5Model,
+@@ -103,7 +108,90 @@
+ # TODO: Delete qwen_... once Transformers 5.18.0 is the minimum required version.
+ _QSA_LAYER_TYPES = ("qwen_sparse_attention", "indexed_attention")
+ 
++# [pov] Prefill all-reduce overlap. Attention and MoE are built without their internal all-reduce; the
++# decoder layer's tail (attn all-reduce -> HC combine/mix -> MoE -> MoE all-reduce) runs inside one
++# opaque custom op. For chunks of at least QWEN4_POV_MIN_TOKENS tokens it splits the tokens in two and
++# overlaps each half's copy-engine all-reduce (patches/pov/cear.py start/finish) with the other half's
++# HC + MoE compute. Smaller batches (decode, CUDA graph capture) take the plain path with the usual
++# tensor_model_parallel_all_reduce (hostar / NCCL), so decode numerics are unchanged.
++_POV = os.environ.get("QWEN4_PREFILL_OVERLAP", "0") == "1"
++_POV_MIN_TOKENS = int(os.environ.get("QWEN4_POV_MIN_TOKENS", "1024"))
++_POV_SPLITS = max(2, int(os.environ.get("QWEN4_POV_SPLITS", "2")))
++_POV_LAYERS: dict[str, nn.Module] = {}
+ 
++
++def _pov_ce():
++    from vllm.distributed.parallel_state import get_tp_group
++
++    return getattr(get_tp_group().device_communicator, "ce_ar", None)
++
++
++def _pov_tail(
++    hidden_states: torch.Tensor,
++    attn_partial: torch.Tensor,
++    injection: torch.Tensor,
++    layer_name: str,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
++    from vllm.distributed import tensor_model_parallel_all_reduce as all_reduce
++
++    layer = _POV_LAYERS[layer_name]
++    mlp_hc = layer.mlp_hyper_connection
++    moe_partial = layer._pov_moe_partial
++    n = attn_partial.shape[0]
++    k = _POV_SPLITS
++    step = -(-n // k)
++    bounds = [(i, min(i + step, n)) for i in range(0, n, step)]
++    ce = _pov_ce() if n >= _POV_MIN_TOKENS else None
++    if ce is None or not all(ce.eligible(attn_partial[a:b]) for a, b in bounds):
++        attn_out = all_reduce(attn_partial)
++        hidden_states, block_input, injection = mlp_hc.combine_and_mix(
++            hidden_states, attn_out, injection
++        )
++        mlp_out = layer.mlp(block_input)
++        if moe_partial:
++            mlp_out = all_reduce(mlp_out)
++        return hidden_states, mlp_out, injection
++
++    # Start order (every attn part, then moe part i once attn part i is done) must match on both
++    # ranks; at most 2 * splits calls share the slot ring, see cear.SLOTS.
++    attn_h = [ce.start(attn_partial[a:b]) for a, b in bounds]
++    hs, moe, inj = [], [], []
++    for (a, b), h in zip(bounds, attn_h):
++        hs_i, bi_i, inj_i = mlp_hc.combine_and_mix(
++            hidden_states[a:b], ce.finish(h), injection[a:b]
++        )
++        m_i = layer.mlp(bi_i)
++        hs.append(hs_i)
++        inj.append(inj_i)
++        moe.append(ce.start(m_i) if moe_partial else m_i)
++    if moe_partial:
++        moe = [ce.finish(h) for h in moe]
++    return torch.cat(hs), torch.cat(moe), torch.cat(inj)
++
++
++def _pov_tail_fake(
++    hidden_states: torch.Tensor,
++    attn_partial: torch.Tensor,
++    injection: torch.Tensor,
++    layer_name: str,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
++    return (
++        torch.empty_like(hidden_states),
++        torch.empty_like(attn_partial),
++        torch.empty_like(injection),
++    )
++
++
++if _POV:
++    from vllm.utils.torch_utils import direct_register_custom_op
++
++    direct_register_custom_op(
++        op_name="qwen4_pov_tail",
++        op_func=_pov_tail,
++        fake_impl=_pov_tail_fake,
++    )
++
++
+ def without_modelopt_fp4(
+     quant_config: QuantizationConfig | None,
+ ) -> QuantizationConfig | None:
+@@ -265,6 +353,24 @@
+     return config.indexer_budget // config.indexer_compress_ratio
+ 
+ 
++# [t2w-dflash-taps] DFlash/EAGLE3 aux hidden-state tap
++_T2W_TAP_MODE = os.environ.get("QWEN4_DFLASH_TAP", "mix")
++
++
++def _t2w_aux_tap(
++    block_input: torch.Tensor, hyper_hidden: torch.Tensor, hc_count: int
++) -> torch.Tensor:
++    if _T2W_TAP_MODE == "streams_mean":
++        return (
++            hyper_hidden.unflatten(-1, (hc_count, -1))
++            .float()
++            .mean(dim=-2)
++            .to(block_input.dtype)
++        )
++    # clone: block_input can live in a fused-kernel workspace reused later.
++    return block_input.clone()
++
++
+ class Qwen4ExpDecoderLayer(nn.Module):
+     def __init__(
+         self,
+@@ -285,6 +391,14 @@
+         self.use_sequence_parallel = (
+             vllm_config.parallel_config.use_sequence_parallel_moe
+         )
++        # [pov] attention and MoE return partial sums; _pov_tail reduces them.
++        self._pov = (
++            _POV
++            and not self.use_hc_sequence_parallel
++            and vllm_config.parallel_config.tensor_parallel_size == 2
++            and vllm_config.kernel_config.moe_backend not in NATIVE_MEGA_MOE_BACKENDS
++        )
++        unreduced = self.use_hc_sequence_parallel or self._pov
+         self.ple: Qwen4ExpPLELayer | None = None
+         ple_layer_ids = config.ple_layer_ids
+         if (self.layer_idx + 1) in ple_layer_ids:
+@@ -308,7 +422,7 @@
+                 vllm_config=vllm_config,
+                 prefix=f"{prefix}.linear_attn",
+                 gqa_interleaved_layout=False,
+-                reduce_results=not self.use_hc_sequence_parallel,
++                reduce_results=not unreduced,
+                 overlap_ba_proj=True,
+             )
+         elif layer_type in _QSA_LAYER_TYPES:
+@@ -320,7 +434,7 @@
+                     cache_config=vllm_config.cache_config,
+                     quant_config=quant_config,
+                     prefix=f"{prefix}.self_attn",
+-                    reduce_results=not self.use_hc_sequence_parallel,
++                    reduce_results=not unreduced,
+                 )
+             else:
+                 if topk_indices_buffer is None:
+@@ -332,7 +446,7 @@
+                     topk_indices_buffer=topk_indices_buffer,
+                     quant_config=quant_config,
+                     prefix=f"{prefix}.self_attn",
+-                    reduce_results=not self.use_hc_sequence_parallel,
++                    reduce_results=not unreduced,
+                 )
+         else:
+             raise ValueError(f"Invalid layer_type {layer_type}")
+@@ -344,8 +458,13 @@
+             self.mlp = Qwen4ExpSparseMoeBlock(
+                 vllm_config=vllm_config,
+                 prefix=f"{prefix}.mlp",
+-                reduce_results=not self.use_hc_sequence_parallel,
++                reduce_results=not unreduced,
+             )
++        if self._pov:
++            # False when the MoE runner still reduces (e.g. replicated shared expert).
++            self._pov_moe_partial = self.mlp.experts.moe_config.skip_final_all_reduce
++            self._pov_name = prefix
++            _POV_LAYERS[prefix] = self
+ 
+         hc_config = HyperConnectionConfig(
+             hc_count=config.hc_count,
+@@ -374,6 +493,7 @@
+         input_ids: torch.Tensor | None,
+         query_start_loc: torch.Tensor | None,
+         ngram_context: torch.Tensor | None,
++        aux_out: list[torch.Tensor] | None = None,  # [t2w-dflash-taps]
+     ) -> tuple[torch.Tensor, BlockOutput, torch.Tensor]:
+         if prev_block_output is None:
+             assert prev_injection is None
+@@ -407,6 +527,10 @@
+         if self.use_hc_sequence_parallel:
+             # Positions retain the full token axis for both text and MRoPE inputs.
+             block_input = sp_all_gather(block_input)[: positions.shape[-1]]
++        if aux_out is not None:  # [t2w-dflash-taps]
++            aux_out.append(
++                _t2w_aux_tap(block_input, hidden_states, self.config.hc_count)
++            )
+         if self.layer_type == "linear_attention":
+             attn_out = self.linear_attn(hidden_states=block_input)
+         elif self.layer_type in _QSA_LAYER_TYPES:
+@@ -417,6 +541,24 @@
+         else:
+             raise ValueError("Invalid layer_type")
+ 
++        if self._pov:
++            if injection is not None:
++                return torch.ops.vllm.qwen4_pov_tail(
++                    hidden_states, attn_out, injection, self._pov_name
++                )
++            from vllm.distributed import tensor_model_parallel_all_reduce
++
++            attn_out = tensor_model_parallel_all_reduce(attn_out)
++            hidden_states, block_input, injection = (
++                self.mlp_hyper_connection.combine_and_mix(
++                    hidden_states, attn_out, injection
++                )
++            )
++            mlp_out = self.mlp(block_input)
++            if self._pov_moe_partial:
++                mlp_out = tensor_model_parallel_all_reduce(mlp_out)
++            return hidden_states, mlp_out, injection
++
+         mlp_hc = self.mlp_hyper_connection
+         if self.use_hc_sequence_parallel:
+             attn_out = sp_reduce_scatter(attn_out)
+@@ -490,7 +632,7 @@
+             moe.experts.update_expert_map()
+ 
+ 
+-class Qwen4ExpModel(nn.Module):
++class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
+     hf_to_vllm_mapper = Qwen3_5Model.hf_to_vllm_mapper | _EXTRA_WEIGHTS_MAPPER
+ 
+     def __init__(self, *, vllm_config: VllmConfig, prefix: str = "") -> None:
+@@ -670,6 +812,7 @@
+                 query_start_loc,
+                 ngram_context,
+             )
++        aux_hidden_states: list[torch.Tensor] = []  # [t2w-dflash-taps]
+         for layer_idx, layer in islice(
+             enumerate(self.layers), self.start_layer, self.end_layer
+         ):
+@@ -689,6 +832,11 @@
+                 input_ids=input_ids,
+                 query_start_loc=query_start_loc,
+                 ngram_context=ngram_context,
++                aux_out=(  # [t2w-dflash-taps]
++                    aux_hidden_states
++                    if layer_idx in self.aux_hidden_state_layers
++                    else None
++                ),
+             )
+             if deepstack_input_embeds is not None and layer_idx < len(
+                 deepstack_input_embeds
+@@ -756,6 +904,8 @@
+             # this tensor is needed by the final mixer regardless).
+             num_tokens = multi_hidden.shape[0]
+             self._mtp_hidden_buffer[:num_tokens].copy_(multi_hidden)
++        if aux_hidden_states:  # [t2w-dflash-taps]
++            return sample_hidden_states, aux_hidden_states
+         return sample_hidden_states
+ 
+     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
+@@ -812,6 +962,7 @@
+     Qwen4ExpMixtureOfExperts,
+     IsHybrid,
+     SupportsReplaySSM,
++    SupportsEagle3,  # [t2w-dflash-taps]
+ ):
+     # The QSA indexer is not listed: quant configs read this mapping before the
+     # model is built, and `Qwen4ExpQSAAttention` fuses `indexer.index_qk_proj`

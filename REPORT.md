@@ -7,27 +7,29 @@ Inkling containers and ports (8010-8013) were not touched. The Qwen server is th
 
 | | stock baseline (MTP=1) | **`launch/general.sh`** | **`launch/agent.sh`** |
 |---|---|---|---|
-| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **256 / 318** (+42% / +57%) | 222 / **488** (+23% / +140%) |
-| decode, 1 stream, prose / code (sampled) | 178 / 201 | 246 / 312 | 221 / 479 |
-| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 654 / 850 | 468 / **968** |
-| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 300 / 285 / 286 / 290 | 265 / **421 / 490 / 408** |
-| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.82 / 7.50 / 15.6 / 33.2 | **1.74 / 7.17 / 14.9 / 31.4** |
-| cold prefill at 64K (tok/s) | 7,278 | 8,767 | 9,173 |
-| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.071 / 0.117 | 0.090 / 0.076 |
+| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **260 / 324** (+44% / +60%) | 238 / **479** (+32% / +136%) |
+| decode, 1 stream, prose / code (sampled) | 178 / 201 | 249 / 317 | 213 / 442 |
+| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 633 / 845 | 478 / **1,007** |
+| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 306 / 295 / 292 / 271 | **340** / 303 / **383 / 363** |
+| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.68 / 6.94 / 14.5 / 31.0 | **1.60 / 6.64 / 13.8 / 29.3** |
+| cold prefill at 64K (tok/s) | 7,278 | 9,471 | 9,906 |
+| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.071 / 0.118 | 0.092 / 0.076 |
 | needles 16K/64K/128K/250K (3 codes each) | 1/3*, 3/3, 3/3, 3/3 | 3/3 all | 3/3 all |
-| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.981 | 0.989 |
+| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.982 | 0.988 |
 | tool-call stream/non-stream parity | pass** | pass | pass |
-| KV pool (tokens) at 262K max-model-len | 651,295 | 586,322 | 542,204 |
+| KV pool (tokens) at 262K max-model-len | 651,295 | 617,339 | 560,120 |
 
 \* harness bug: the answer budget (64 tokens) cut the answer short. Fixed to 256; 3/3 at every length since.
 \** passed once the harness tolerated engine nondeterminism (see Correctness).
 
-- **general**: MTP k=2, int8 draft head, int8 dense projections (`w8dense`), skinny GEMMs, host/copy-engine all-reduce, QSA tuning, 8192-token prefill chunks. Best for mixed chat, prose and tool use.
-- **agent**: the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. 2.4× the stock speed on code; prose ~13% slower than general; 4-stream prose ~28% slower.
+Profile numbers are `results/final3_*` (`results/final3_table.md`); the previous round without `pov` is `results/final2_*`. DFlash2 decode varies from turn to turn with acceptance length: 2.9-5.5 tokens per step on the same build, at an unchanged ~93-98 steps/s. Single agent-stream values can therefore move ±25% between runs.
+
+- **general**: MTP k=2, int8 draft head, int8 dense projections (`w8dense`), skinny GEMMs, host/copy-engine all-reduce, prefill all-reduce overlap (`pov`), QSA tuning, 8192-token prefill chunks. Best for mixed chat, prose and tool use.
+- **agent**: the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. 2.4× the stock speed on code; prose ~10% slower than general; 4-stream prose ~25% slower.
 - `w8dense` is the only overlay that changes model numerics beyond kernel summation order. Against the BF16-dense server, mean |Δlogprob| is 0.030 vs a 0.026 A/A floor, top-1 agreement 98.2% vs 98.6%, and NLL is identical (section 7). Leave it out of `OVERLAYS` for BF16-exact dense weights; the previous BF16-dense profile numbers are `results/final_*`.
-- **long1m** (`launch/long1m.sh`) = the general overlays (including w8dense) with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool is 1,252,871 tokens. Results (`results/ctx1m_general_w8/`):
-  - 1.04M-token needle: 3/3, cold TTFT 176 s;
-  - warm agent turn at 1M: 0.45 s (996,608 cached tokens);
+- **long1m** (`launch/long1m.sh`) = the general overlays (including w8dense and pov) with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool is 1,284,140 tokens. Results (`results/ctx1m_general_pov/`):
+  - 1.04M-token needle: 3/3, cold TTFT 168 s (176 s without pov, `results/ctx1m_general_w8/`);
+  - agent stream at 1M: cold 161 s (6,217 tok/s; 168 s without pov); warm turn 0.45 s (996,608 cached tokens);
   - decode at 1M depth: 223 tok/s.
   - Earlier BF16-dense runs: 1.16M pool, decode at 1M 171-187 tok/s; with `SPEC=dflash2`: 228 tok/s, needle 3/3, warm turn 0.30 s.
 
@@ -116,6 +118,10 @@ The lm_head (508 MB/rank) runs on every target pass and on every draft pass.
 - NCCL all-reduce 37% (4.5 MB each, ~7.6 GB/s through host SHM);
 - Marlin MoE 15%; QSA sparse attention 12% (GB300 tile table, 1 CTA/SM on sm_86); GEMMs 19%.
 
+16K cold prefill with `pov` (`results/profile/prefill_pov_rank0.md`):
+- The copy-engine all-reduce moves ~20 GB per window at 14.9 GB/s, about the PCIe gen4 x8 limit. That is ~715 ms of transfer against ~650 ms of hyper-connection + MoE compute that can hide it.
+- The compute stream still idles ~530 ms, mostly waiting before the first attention part and after the last MoE part. Attention cannot overlap, because each layer needs the previous layer's fully reduced MoE output.
+
 ## 6. Optimizations (each opt-in, measured in order)
 
 | step | change | effect (single stream unless noted) |
@@ -129,6 +135,7 @@ The lm_head (508 MB/rank) runs on every target pass and on every draft pass.
 | `patches/hostar_ce` | hostar plus a copy-engine all-reduce for prefill-size tensors (D2H/H2D pieces with stream write/wait-value semaphores), bit-exact vs NCCL | 4.5 MB AR 626→554 µs, 32 MB 4.20→3.46 ms |
 | `SPEC=dflash2` (agent) | RadixArk DFlash2 drafter + tonyd2wild's 2-file tap patch (`patches/dflash2`) | code 277→410 (acceptance length 4.3-4.8 of 8); prose -9%; 4-stream prose -22% |
 | `patches/w8dense` (with skinny86) | int8 per-output-channel weights for the GDN, QSA, HC, shared-expert and MTP-fc projections, quantized at load (frees ~1.3 GB/GPU). Decode uses a tuned int8 variant of the skinny kernel (`plans_w8_sm86.json`; 1.1-1.45× faster than the generic W8 kernel, up to 1.76× faster than the BF16 skinny GEMM). Prefill dequantizes and uses cuBLAS | general prose/code 222→256 / 277→318; agent 202→222 / 410→488; KV pool +80K tokens; prefill unchanged |
+| `patches/pov` (with hostar_ce) | prefill all-reduce overlap. Attention and MoE are built without their internal all-reduce; the decoder tail runs as one custom op that splits chunks of ≥1024 tokens in two and overlaps each half's copy-engine all-reduce (async `start`/`finish`, 4 host slots) with the other half's HC + MoE compute. Smaller batches, decode included, take the plain path | cold prefill +8-9% (general 64K 7.50→6.90 s, 16K 1.82→1.67 s; agent 64K 7.17→6.58 s). Decode and per-step cost unchanged. Logprob vs w8 reference: mean \|Δ\| 0.0256, top-1 98.1% (A/A floor 0.026 / 98.6%) |
 
 MTP sweep (`results/mtp_acceptance.md`): extra draft positions cost about 1.3-1.4 ms per step, while acceptance per position falls to 0.66 / 0.27 / 0.08 (prose) and 0.89 / 0.61 / 0.23 (code).
 
@@ -226,6 +233,8 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 - vLLM's dual-batch overlap (`--enable-dbo`, which has an `all-reduce-overlap` schedule for pure TP) is rejected by the model: `NotImplementedError: Qwen4Exp PLE/QSA does not support dual-batch overlap or microbatching`. Prefill compute/communication overlap would need model work (next steps).
 - Fused split-K reduction in skinny86 (last CTA sums the partials): bit-exact and about 200 fewer launches per step, but only +1-2% end-to-end. Kept.
 - `MNBT=16384`: only a 16K prompt gains (single chunk, 1.82→1.68 s); 64K and 131K are unchanged, and the KV pool shrinks 586K→477K. Kept 8192.
+- HC sequence parallel (`--enable-hc-sp`, built into the model): reduce-scatter/all-gather instead of all-reduce, and the hyper-connection work split across ranks. Slower on both axes: decode -15%, prefill -8% (`results/general_hcsp`).
+- `pov` with 4 splits instead of 2: no gain (64K 6.90 s both). Prefill is PCIe-bound (see section 5).
 - Process slips along the way: an unpinned `hf download --include` (fixed), and xet downloads stalling (used `HF_HUB_DISABLE_XET=1`).
 
 ## 9. Reproduce
@@ -234,15 +243,15 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 cd ~/ai/qwen4-35b-3090
 launch/general.sh            # or launch/agent.sh / launch/long1m.sh; stock: launch/serve.sh; stop: launch/stop.sh
 docker logs -f qwen4-w4a16   # ready in ~60-90 s ("OpenAI server is ready")
-scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,draftw8,qsa86,w8dense"
-python3 scripts/table.py mtp1_bf16kv_ram final2_general final2_agent mylabel
+scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,draftw8,qsa86,w8dense,pov"
+python3 scripts/table.py mtp1_bf16kv_ram final3_general final3_agent mylabel
 ```
 
 Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are in `patches/*/stock.diff`. Standalone tests: `patches/hostar/test_hostar.py`, `patches/hostar_ce/test_ce.py`, `patches/qsa86/test_qsa86.py`, `patches/skinny86/tune_skinny86.py`.
 
 ## 10. Next steps (by expected value)
 
-1. **Prefill compute/communication overlap.** All-reduce is still about 30% of cold prefill. It needs Qwen4 PLE/QSA support for vLLM's dual-batch overlap (rejected today), or a model-level split of each chunk into two micro-batches so one's all-reduce overlaps the other's GEMMs. Expected 15-25% on cold TTFT, which also shortens multi-agent stalls.
+1. **Cross-layer prefill pipelining.** `pov` hides part of the all-reduce, but per layer the transfer (~14.9 GB/s, PCIe x8) exceeds the HC + MoE compute that can cover it. Further overlap means running the next layer's attention on token part 0 while part 1's MoE all-reduce is in flight. That needs per-part attention metadata (what vLLM's DBO micro-batching does, rejected for Qwen4 PLE/QSA today). Expected up to ~15-20% more on cold TTFT. Lossy alternative: all-reduce in FP8/int8 with per-row scales, halving PCIe bytes (numerics gate needed).
 2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
 3. **Marlin MoE and the remaining decode overhead**: Marlin MoE (~1.3 ms/step) and the hostar all-reduces (~1 ms/step) now dominate decode. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
 4. Bitwise-repeatable batch-1 outputs: batch-invariant mode rejects GDN, so the nondeterministic ops have to be found and pinned one by one (`notes/determinism-sm86.md` once that study lands).

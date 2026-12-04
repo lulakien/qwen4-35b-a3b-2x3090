@@ -1,0 +1,88 @@
+--- a/hostar_ce/cear.py
++++ b/pov/cear.py
+@@ -56,10 +56,17 @@
+ FLAG_BYTES = 4096
+ SUPPORTED = (torch.bfloat16, torch.float16, torch.float32)
+ PIECE_TARGET = 384 << 10  # bytes per piece before the env piece cap (measured sweet spot)
++# Host slots per rank, used round-robin by call index. The plain all_reduce() is safe with 2 (call parity).
++# The split prefill overlap (pov, QWEN4_POV_SPLITS = k parts) issues per layer: attn parts 0..k-1, then
++# moe part i once attn part i is finished, and finishes every moe part before the next layer. That needs
++# 2k slots: before a rank reuses the slot of call j-2k it has finished a call the peer started only after
++# finishing call j-2k (the previous layer's last moe part for an attn part, this layer's attn part 0 for
++# a moe part), so the peer is done reading it. Plain calls in between finish at once and only add order.
++SLOTS = max(4, 2 * int(os.environ.get("QWEN4_POV_SPLITS", "2")))
+ 
+ 
+ def shm_size(cap: int) -> int:
+-    size = FLAG_BYTES + 4 * cap
++    size = FLAG_BYTES + 2 * SLOTS * cap
+     return (size + mmap.PAGESIZE - 1) // mmap.PAGESIZE * mmap.PAGESIZE
+ 
+ 
+@@ -131,14 +138,14 @@
+ 
+     # -- protocol -----------------------------------------------------------------------------
+     def _slot(self, who: int, off: int) -> int:
+-        return self.ptr + FLAG_BYTES + (who * 2 + self.parity) * self.cap + off
++        return self.ptr + FLAG_BYTES + (who * SLOTS + self.parity) * self.cap + off
+ 
+     def begin(self) -> None:
+-        self.parity = self.calls & 1
++        self.parity = self.calls % SLOTS
+         self.calls += 1
+         cur = torch.cuda.current_stream(self.device)
+         # both side streams ordered after everything the caller had queued (x and out ready, and
+-        # the peer is done reading this parity's slot -- see the module docstring)
++        # the peer is done reading this slot -- see SLOTS)
+         self.send_stream.wait_stream(cur)
+         self.recv_stream.wait_stream(cur)
+ 
+@@ -146,15 +153,13 @@
+         """The sends must be done before their sources (x) can be recycled."""
+         torch.cuda.current_stream(self.device).wait_stream(self.send_stream)
+ 
+-    def all_reduce(self, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
+-        """out = x + peer(x), bit-identical to NCCL's two-rank sum. `out`, if given, must not alias x."""
++    def start(self, x: torch.Tensor):
++        """Issue the copies of one all-reduce and return a handle; the caller's stream is not blocked.
++        finish(handle) returns x + peer(x). Calls must be started in the same order on both ranks."""
+         nbytes = x.numel() * x.element_size()
+         if nbytes > self.cap:
+             raise ValueError(f"ceAR: {nbytes} B tensor exceeds the {self.cap} B cap")
+-        if out is None:
+-            out = torch.empty_like(x)
+-        elif out.data_ptr() == x.data_ptr():
+-            raise ValueError("ceAR is out-of-place: out must not alias x")
++        out = torch.empty_like(x)
+         xp, op = x.data_ptr(), out.data_ptr()
+         self.begin()
+         # Send before recv, piece by piece: queueing every D2H first would delay the first H2D by
+@@ -170,8 +175,26 @@
+             rc |= _h2d(op + off, ctypes.c_void_p(self._slot(1 - self.rank, off)), nb,
+                        self._recv_ptr)
+             assert rc == 0, f"ceAR recv failed: {rc}"
++        recv_done = torch.cuda.Event()
++        recv_done.record(self.recv_stream)
++        send_done = torch.cuda.Event()
++        send_done.record(self.send_stream)
++        return out, x, recv_done, send_done
++
++    def finish(self, handle) -> torch.Tensor:
++        out, x, recv_done, send_done = handle
+         cur = torch.cuda.current_stream(self.device)
+-        cur.wait_stream(self.recv_stream)  # every piece is in out
++        cur.wait_event(recv_done)  # every piece is in out
+         out.add_(x)  # fp32 add, rounded once: bit-identical to NCCL's two-rank sum
+-        self.end()
++        cur.wait_event(send_done)  # x may be recycled only after its D2H copies
+         return out
++
++    def all_reduce(self, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
++        """out = x + peer(x), bit-identical to NCCL's two-rank sum."""
++        if out is not None and out.data_ptr() == x.data_ptr():
++            raise ValueError("ceAR is out-of-place: out must not alias x")
++        res = self.finish(self.start(x))
++        if out is not None:
++            out.copy_(res)
++            return out
++        return res

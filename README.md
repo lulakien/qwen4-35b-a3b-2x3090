@@ -4,10 +4,10 @@ Qwen4-35B-A3B (our W4A16 build of Qwen's official weights) on 2x RTX 3090 with v
 
 | path | what |
 |---|---|
-| `launch/general.sh`, `launch/agent.sh` | the two tuned profiles (MTP-2 / DFlash2) on `127.0.0.1:8020`, container `qwen4-w4a16` |
+| `launch/general.sh`, `launch/agent.sh`, `launch/long1m.sh` | the tuned profiles (MTP-2 / DFlash2 / 1M context) on `127.0.0.1:8020`, container `qwen4-w4a16` |
 | `launch/serve.sh` | the base launcher: env knobs documented in its header; with no env it starts the stock baseline |
 | `launch/image.env` | pinned image digest |
-| `patches/<name>/` | opt-in overlays: `mounts.txt` (file → container path, mounted read-only), `env`, `stock.diff`, `stock.sha256`, standalone tests |
+| `patches/<name>/` | opt-in overlays: `mounts.txt` (file → container path, mounted read-only; a later overlay in `OVERLAYS` replaces an earlier one's file at the same path, e.g. `pov` over `hostar_ce`/`dflash2`), `env`, `stock.diff`, `stock.sha256`, standalone tests |
 | `quant/` | W4A16 builder (tonyd2wild's MIT script + provenance), size manifests |
 | `bench/` | stdlib benchmark harness; `bench/README.md` |
 | `scripts/` | `fullsuite.sh`, `matrix.sh`, `table.py`, profiling/micro-benchmarks, `fetch_bf16_src.sh` |

@@ -15,9 +15,10 @@
 #   TEXT_ONLY [1]    1 = --language-model-only (skip the vision tower; frees VRAM)
 #   MNBT []          --max-num-batched-tokens (prefill chunk; vLLM picks 2048 with spec decode)
 #   CG_MAX []        --compilation-config max_cudagraph_capture_size (unset = vLLM default)
-#   OVERLAYS []      space-separated opt-in patch names under patches/ (each patches/<name>/mounts.txt lists
-#                    "<file in patches/<name>> <absolute path in the image>" lines; mounted read-only)
-#   EXTRA_ENV []     extra "-e K=V" docker args
+#   OVERLAYS []      comma- or space-separated opt-in patch names under patches/ (each patches/<name>/mounts.txt lists
+#                    "<file in patches/<name>> <absolute path in the image>" lines; mounted read-only; when two
+#                    overlays mount the same path, the later one in OVERLAYS wins)
+#   EXTRA_ENV []     extra "-e K=V" docker args (space or comma separated)
 #   MODEL_DIR [~/ai/models/qwen4-35b-a3b-w4a16-fp8ple]   FORCE=1 skips the busy-GPU check
 #   DRY_RUN=1        print the docker command only
 set -euo pipefail
@@ -58,6 +59,7 @@ esac
 [ -n "${MNBT:-}" ] && ARGS+=(--max-num-batched-tokens "$MNBT")
 
 MOUNTS=(${EXTRA_MOUNTS[@]+"${EXTRA_MOUNTS[@]}"})
+declare -A MSRC=(); MORDER=()   # container path -> overlay file; a later overlay replaces an earlier one's file
 for o in ${OVERLAYS:-}; do
   [ -d "$HERE/patches/$o" ] || { echo "no overlay patches/$o"; exit 1; }
   # the dflash2 overlay mounts files built from the pinned image + diff (patches/dflash2/apply_dflash2_patch.sh)
@@ -66,16 +68,18 @@ for o in ${OVERLAYS:-}; do
   fi
   while read -r src dst; do
     [ -z "$src" ] || [ "${src:0:1}" = "#" ] && continue
-    MOUNTS+=(-v "$HERE/patches/$o/$src:$dst:ro")
+    [ -n "${MSRC[$dst]:-}" ] || MORDER+=("$dst")
+    MSRC[$dst]="$HERE/patches/$o/$src"
   done < "$HERE/patches/$o/mounts.txt"
   [ -f "$HERE/patches/$o/env" ] && while read -r kv; do [ -n "$kv" ] && MOUNTS+=(-e "$kv"); done < "$HERE/patches/$o/env"
 done
+for dst in ${MORDER[@]+"${MORDER[@]}"}; do MOUNTS+=(-v "${MSRC[$dst]}:$dst:ro"); done
 
-VLLM_EXTRA=${VLLM_EXTRA:-}
+VLLM_EXTRA=${VLLM_EXTRA:-}; EXTRA_ENV=${EXTRA_ENV:-}
 CMD=(docker run -d --name "$NAME" --gpus "\"device=$GPUS\"" --ipc=host --shm-size 16g -p "127.0.0.1:$PORT:8000"
      -e NCCL_P2P_DISABLE=1 -e NCCL_CUMEM_ENABLE=0 -e VLLM_USE_RUST_FRONTEND=1 -e TRITON_CACHE_DIR=/root/.cache/triton
      -v "$CACHE_DIR":/root/.cache -v "$MODEL_DIR":/models/model:ro
-     ${MOUNTS[@]+"${MOUNTS[@]}"} ${EXTRA_ENV:-}
+     ${MOUNTS[@]+"${MOUNTS[@]}"} ${EXTRA_ENV//,/ }
      "$IMAGE" /models/model "${ARGS[@]}" ${VLLM_EXTRA//,/ } "$@")   # VLLM_EXTRA: extra vLLM flags, comma-separated
 if [ "${DRY_RUN:-0}" = 1 ]; then printf '%q ' "${CMD[@]}"; echo; exit 0; fi
 

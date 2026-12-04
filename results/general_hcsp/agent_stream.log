@@ -1,0 +1,16 @@
+system prompt 463 tokens; model_limit=262144
+[short] target=2048 user~1574 err=0.32%
+[short] warmup 1/1 done
+[short] rep 1/3: cold ttft=264ms prefill=7869 tok/s; warm ttft=180ms hits=1088 decode=257.9 tok/s AL=2.4519230769230766
+[short] rep 2/3: cold ttft=265ms prefill=7852 tok/s; warm ttft=57ms hits=2176 decode=252.3 tok/s AL=2.3925233644859816
+[short] rep 3/3: cold ttft=256ms prefill=8117 tok/s; warm ttft=58ms hits=2176 decode=246.0 tok/s AL=2.327272727272727
+[16k] target=16384 user~15875 err=0.19%
+[16k] warmup 1/1 done
+[16k] rep 1/3: cold ttft=1975ms prefill=8296 tok/s; warm ttft=82ms hits=16320 decode=257.3 tok/s AL=2.4615384615384617
+[16k] rep 2/3: cold ttft=1975ms prefill=8296 tok/s; warm ttft=79ms hits=16320 decode=266.6 tok/s AL=2.5346534653465347
+[16k] rep 3/3: cold ttft=1976ms prefill=8290 tok/s; warm ttft=76ms hits=16320 decode=254.1 tok/s AL=2.4056603773584904
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=8149ms prefill=8067 tok/s; warm ttft=125ms hits=65280 decode=250.4 tok/s AL=2.4245283018867925
+[64k] rep 2/2: cold ttft=8142ms prefill=8073 tok/s; warm ttft=127ms hits=65280 decode=274.2 tok/s AL=2.666666666666667
+wrote results/general_hcsp/agent_stream.json
