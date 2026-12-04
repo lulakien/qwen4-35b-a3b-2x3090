@@ -1,0 +1,70 @@
+{
+ "args": {
+  "sets": "mtbench,humaneval,gsm8k,mbpp",
+  "n": 40,
+  "concurrency": 8,
+  "max_tokens": 2048,
+  "temperature": 0.0,
+  "no_thinking": true,
+  "out": "results/spec_al/general_nothink_t0.json"
+ },
+ "sets": [
+  {
+   "set": "mtbench",
+   "calls": 40,
+   "completion_tokens": 12205,
+   "wall_s": 15.278969049453735,
+   "aggregate_tok_s": 798.8104407107469,
+   "truncated": 0,
+   "mean_acceptance_length": 2.1164728345773303,
+   "per_pos_accept_rate": {
+    "0": 0.7359833362263496,
+    "1": 0.3804894983509807
+   },
+   "drafts": 5761.0
+  },
+  {
+   "set": "humaneval",
+   "calls": 40,
+   "completion_tokens": 12932,
+   "wall_s": 12.605620861053467,
+   "aggregate_tok_s": 1025.8915560402836,
+   "truncated": 0,
+   "mean_acceptance_length": 2.6126618122977345,
+   "per_pos_accept_rate": {
+    "0": 0.9419498381877023,
+    "1": 0.6707119741100324
+   },
+   "drafts": 4944.0
+  },
+  {
+   "set": "gsm8k",
+   "calls": 40,
+   "completion_tokens": 11273,
+   "wall_s": 10.83406949043274,
+   "aggregate_tok_s": 1040.5139093814073,
+   "truncated": 0,
+   "mean_acceptance_length": 2.5826446280991737,
+   "per_pos_accept_rate": {
+    "0": 0.9380165289256198,
+    "1": 0.6446280991735537
+   },
+   "drafts": 4356.0
+  },
+  {
+   "set": "mbpp",
+   "calls": 40,
+   "completion_tokens": 19255,
+   "wall_s": 18.454218864440918,
+   "aggregate_tok_s": 1043.3928491604752,
+   "truncated": 0,
+   "mean_acceptance_length": 2.545033725697659,
+   "per_pos_accept_rate": {
+    "0": 0.9186615527046686,
+    "1": 0.6263721729929903
+   },
+   "drafts": 7561.0
+  }
+ ],
+ "pooled_al": 2.457917071876934
+}

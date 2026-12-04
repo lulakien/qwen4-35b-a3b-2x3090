@@ -159,6 +159,8 @@ Speculative decoding on the final profiles (`results/spec_latency/summary.md`). 
 
 Mean acceptance length, greedy: general 2.04 prose / 2.54 code; agent 2.26 / 4.68.
 
+On the DFlash2 model card's prompt sets (`results/spec_al/summary.md`; thinking on, greedy, concurrency 8), the agent profile reaches the card's acceptance: MT-Bench 2.82 / HumanEval 5.11 / GSM8K 5.98 / MBPP 4.72, against the card's 3.01 / 4.93 / 5.80 / 4.82. MTP-2 gives 2.11 / 2.51 / 2.62 / 2.47. Open-ended chat (MT-Bench) is DFlash2's weak spot: 775 tok/s aggregate vs 972 for MTP-2. The tap patch's `mix` tensor is correct (`streams_mean` drops pooled AL from 4.05 to 2.70). `notes/drafter-training.md` covers fine-tuning the drafter for that gap.
+
 | optimized build | prose tok/s | code tok/s | step cost vs k=0 |
 |---|---|---|---|
 | k=0 | 143 | 142 | — |
@@ -204,7 +206,14 @@ Per-token teacher-forced comparison (`bench/logprob_ref.py`; 4,212 tokens of pro
 - Tool-call streaming parity passes; it re-runs both modes until A/A nondeterminism is ruled out.
 - Needles at 16K/64K/128K/250K pass 3/3 on every profile, with and without w8dense.
 
-`VLLM_BATCH_INVARIANT=1` (bitwise reproducibility, per the vLLM blog) fails at startup on this path: `VLLM batch_invariant mode is not supported for GDN_ATTN`. Exact A/B comparisons therefore need the A/A noise floors above; finding the nondeterministic kernels is listed under next steps.
+`VLLM_BATCH_INVARIANT=1` (bitwise reproducibility, per the vLLM blog) fails at startup on this path: `VLLM batch_invariant mode is not supported for GDN_ATTN`.
+
+**Where the A/A floor comes from** (`notes/determinism-sm86.md`, `patches/determinism/`):
+- **Kernels are deterministic.** Each op was called 20 times on identical inputs at the engine's own shapes, and every one was bitwise identical: cuBLAS linears, Marlin MoE, GDN prefill/decode, QSA prefill/decode, PLE gather, lm_head, log-softmax, argmax and the TP all-reduce. The sm_86 SASS of `_C`/`_moe_C` contains no float atomics.
+- **One order nondeterminism, inert here.** `persistent_topk` (QSA indexer) returns the right set of blocks in a varying order, and QSA attention's split-K accumulation depends on that order. `patches/determinism` sorts each row (`VLLM_QSA_TOPK_SORT=1`, +0.025 ms per step). It only matters past ~33K tokens, where the indexer actually drops blocks; it did not move the A/A floor on the ≤3.3K-token test texts (0.0276 with the overlay).
+- **The floor is stock, not caused by the overlays.** Stock plus the sort overlay, with prefix caching off, shows the same floor.
+- **Per-layer dumps put the first divergence before layer 0.** In 6 of 24 rows of the layer-0 input, the whole row changes between identical requests, by the same amount for every occurrence of the same token. Identical requests are bitwise equal up to 8-10 prompt tokens and differ beyond that. `--enforce-eager`, `--no-async-scheduling` and `ENGRAM=disk` do not fix it.
+  - [INFERENCE] The per-token-identical shift suggests the token embedding sometimes reads a stale input id (the dumps also caught stale `input_ids` at forward time). That would be an input-staging race in the image, worth an upstream report once confirmed with an id-level check.
 
 ## 7b. Concurrency, multi-agent and 1M context
 
@@ -275,5 +284,5 @@ Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are 
 1. **Cross-layer prefill pipelining.** `pov` hides part of the all-reduce, but per layer the transfer (~14.9 GB/s, PCIe x8) exceeds the HC + MoE compute that can cover it. Further overlap means running the next layer's attention on token part 0 while part 1's MoE all-reduce is in flight. That needs per-part attention metadata (what vLLM's DBO micro-batching does, rejected for Qwen4 PLE/QSA today). Expected up to ~15-20% more on cold TTFT. Lossy alternative: all-reduce in FP8/int8 with per-row scales, halving PCIe bytes (numerics gate needed).
 2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
 3. **Marlin MoE and the remaining decode overhead**: Marlin MoE (~1.3 ms/step) and the hostar all-reduces (~1 ms/step) now dominate decode. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
-4. Bitwise-repeatable batch-1 outputs: batch-invariant mode rejects GDN, so the nondeterministic ops have to be found and pinned one by one (`notes/determinism-sm86.md` once that study lands).
+4. Confirm the layer-0 input divergence at id level: compare `input_ids` at `Qwen4ExpModel.forward` with the tokenizer ids, with and without speculative decoding. If ids are stale, give the embedding/PLE lookup a step-private copy of the ids (`notes/determinism-sm86.md` §8.1) and report it upstream.
 5. Calibrated quantization (GPTQ/AutoRound on the experts) instead of RTN, once transformers supports qwen4 calibration; current NLL already matches Qwen's FP8 within noise.
