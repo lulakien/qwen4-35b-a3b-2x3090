@@ -1,0 +1,114 @@
+--- ../../ref/vllm-image/model_executor/layers/fused_moe/moe_align_block_size.py	2026-12-03 15:37:01.000000000 +0300
++++ moe_align_block_size.py	2026-12-04 18:17:20.078117630 +0300
+@@ -6,9 +6,73 @@
+ import torch
+ 
+ from vllm import _custom_ops as ops
+-from vllm.triton_utils import triton
++from vllm.triton_utils import tl, triton
+ from vllm.utils.math_utils import round_up
+ 
++# [detalign] sm86 overlay: deterministic moe_align_block_size (QWEN4_DET_ALIGN=1, default on when mounted).
++# The stock CUDA op scatters routes into each expert's segment with atomics, so the order of tokens inside an
++# expert's blocks changes run to run. Marlin MoE's per-row result depends on that placement, which made identical
++# requests diverge (notes/determinism-sm86.md section 9). This kernel writes the same layout (experts ascending,
++# segments padded to block_size, tail sorted_ids = numel, tail expert_ids = -1) with every segment in route order.
++import os as _os
++
++_DET_ALIGN = _os.environ.get("QWEN4_DET_ALIGN", "1") == "1"
++
++
++@triton.jit
++def _det_align_kernel(
++    topk_ptr, sorted_ptr, expert_ids_ptr, ntp_ptr, numel, max_sorted, max_blocks,
++    E: tl.constexpr, EP2: tl.constexpr, BS: tl.constexpr, CHUNK: tl.constexpr,
++):
++    e = tl.program_id(0)
++    lane = tl.arange(0, CHUNK)
++    counts = tl.zeros([EP2], tl.int32)
++    for start in range(0, numel, CHUNK):
++        offs = start + lane
++        m = offs < numel
++        x = tl.load(topk_ptr + offs, mask=m, other=0).to(tl.int32)
++        counts += tl.histogram(x, EP2, mask=m)
++    eidx = tl.arange(0, EP2)
++    padded = tl.where(eidx < E, (counts + BS - 1) // BS * BS, 0)
++    offset = tl.sum(tl.where(eidx < e, padded, 0))
++    total = tl.sum(padded)
++    my_cnt = tl.sum(tl.where(eidx == e, counts, 0))
++    my_pad = tl.sum(tl.where(eidx == e, padded, 0))
++    if my_cnt > 0:
++        run = 0
++        for start in range(0, numel, CHUNK):
++            offs = start + lane
++            x = tl.load(topk_ptr + offs, mask=offs < numel, other=-1).to(tl.int32)
++            hit = x == e
++            h = hit.to(tl.int32)
++            rank = tl.cumsum(h, 0) - 1 + run
++            tl.store(sorted_ptr + offset + rank, offs.to(tl.int32), mask=hit)
++            run += tl.sum(h)
++        for start in range(0, my_pad, CHUNK):
++            offs = start + lane
++            tl.store(sorted_ptr + offset + offs, numel, mask=(offs >= my_cnt) & (offs < my_pad))
++        for start in range(0, my_pad // BS, CHUNK):
++            offs = start + lane
++            tl.store(expert_ids_ptr + offset // BS + offs, e, mask=offs < my_pad // BS)
++    if e == 0:
++        tl.store(ntp_ptr, total)
++        for start in range(total, max_sorted, CHUNK):
++            offs = start + lane
++            tl.store(sorted_ptr + offs, numel, mask=offs < max_sorted)
++        for start in range(total // BS, max_blocks, CHUNK):
++            offs = start + lane
++            tl.store(expert_ids_ptr + offs, -1, mask=offs < max_blocks)
++
++
++def _det_moe_align(topk_ids, num_experts, block_size, sorted_ids, expert_ids, num_tokens_post_pad):
++    numel = topk_ids.numel()
++    _det_align_kernel[(num_experts,)](
++        topk_ids.reshape(-1), sorted_ids, expert_ids, num_tokens_post_pad, numel,
++        sorted_ids.numel(), expert_ids.numel(),
++        E=num_experts, EP2=triton.next_power_of_2(num_experts), BS=block_size,
++        CHUNK=256 if numel <= 256 else 1024, num_warps=4,
++    )
++
+ 
+ @overload
+ def moe_align_block_size(
+@@ -150,16 +214,26 @@
+     )
+     num_tokens_post_pad = torch.empty((1), dtype=torch.int32, device=topk_ids.device)
+ 
+-    ops.moe_align_block_size(
+-        topk_ids,
+-        num_experts,
+-        block_size,
+-        sorted_ids,
+-        expert_ids,
+-        num_tokens_post_pad,
+-        expert_map if ignore_invalid_experts else None,
+-        scatter_idx,
+-    )
++    if (
++        _DET_ALIGN
++        and scatter_idx is None
++        and (expert_map is None or not ignore_invalid_experts)
++        and topk_ids.is_cuda
++    ):
++        _det_moe_align(
++            topk_ids, num_experts, block_size, sorted_ids, expert_ids, num_tokens_post_pad
++        )
++    else:
++        ops.moe_align_block_size(
++            topk_ids,
++            num_experts,
++            block_size,
++            sorted_ids,
++            expert_ids,
++            num_tokens_post_pad,
++            expert_map if ignore_invalid_experts else None,
++            scatter_idx,
++        )
+ 
+     if expert_map is not None and not ignore_invalid_experts:
+         expert_ids = expert_map[expert_ids]

@@ -260,6 +260,11 @@ differed. The dump is ~50 lines and has to run once; without it the remaining se
 
 ## 8. Per-layer dump: the first divergence is *above* layer 0 (2026-12-04)
 
+> **Superseded by §9.** This dump hooked Python code that never runs for these requests: prefills of ≤48
+> tokens replay from CUDA graphs (`prefill_cudagraph_capture_token_sizes` up to 48), so the hooks only saw
+> eager warm-up/dummy steps (ids `0,1,2,3,…` or all zeros, randomized per server start). The "stale ids" and
+> "layer-0 rows differ" observations below compare those dummy steps, not the requests. The real cause is in §9.
+
 The §7.5 dump was built (`patches/detdump/model.py`, mounted last; `patches/determinism/run_detdump.sh`,
 `dump_diff.py`): it hooks `Qwen4ExpModel.forward` / `embed_input_ids` / `Qwen4ExpDecoderLayer.forward`
 / the GDN+QSA+MoE+PLE forwards and saves `hs` at layer entry and after each sub-module, for the first
@@ -313,3 +318,54 @@ makes the embedding/PLE lookup own its inputs per step — either
 
 Until one of these lands, repeated identical requests at batch 1 can differ (per-token discrete
 embedding differences), and no `VLLM_*`/`CUBLAS_*` setting recovers bitwise identity.
+
+
+## 9. Root cause and fix (2026-12-04 evening)
+
+**Method.** `patches/detprobe` (stock `model.py` + an env-gated hook, `QWEN4_DETPROBE=<dir>`) logs, for every
+*eager* step with 16-64 tokens (64 tokens ≤ T ≤ 4000 for the long run), the ids, positions and a bit-exact
+per-row checksum of the embedding, the PLE n-gram inputs / prefetch-id buffer / freshly recomputed ids / looked-up
+rows, every decoder layer in/out, every sublayer and every module under `mlp`, plus the Marlin MoE internals
+(`sorted_token_ids`, `expert_ids`, both GEMMs). Server `--enforce-eager --no-async-scheduling
+--no-enable-prefix-caching MTP=0` so the hooks see the real steps; client `patches/detprobe/client.py` (same
+27-token prompt 4× with fresh `cache_salt`); diff `patches/detprobe/diff.py`. For the 3,328-token prompt the
+prefill is eager anyway, so the full `general` overlay stack was probed (`patches/detprobe_pov` = pov's
+`model.py` + the same hook).
+
+**Finding 1, MoE row order (all prompt lengths ≥ ~10 tokens, decode too).** Embedding, PLE ids/lookups, GDN and
+QSA layers were bit-identical across runs. The first difference was always a MoE block's routed-experts output on
+1-3 token rows, with identical `hidden_states` and `router_logits` in. Inside: top-k ids and weights identical;
+`moe_align_block_size` (stock CUDA op) wrote each expert's routes in a different order every run (it scatters
+with atomics); and Marlin MoE's GEMM result for a row depends on where that row lands in the expert's blocks
+(e.g. GEMM1 rows 138/147 differ). One flipped bit then moves near-ties and spreads through attention. With few
+tokens an expert rarely gets more than one route, so short prompts looked stable.
+Fix: `patches/detalign` replaces the op with a Triton kernel (one program per expert: `tl.histogram` over all
+routes for the offsets, `tl.cumsum` for ranks) that writes the same layout with every segment in route order.
+`test_detalign.py`: identical `num_tokens_post_padded`, `expert_ids` and tails, same route set per expert, route
+order, bit-repeatable, over M = 1..8192 and block sizes 8-64 (`test_output.txt`). Cost per call: +1 µs at decode
+sizes (10.4 vs 9.3 µs), +65-80 µs at 8K-token chunks.
+
+**Finding 2, QSA top-k order (prompts past ~2K tokens).** With detalign, the 3,328-token prompt was exact up to
+position 1665; the probe put the first difference in layer 3 (first QSA layer) `self_attn`, query rows ≥ 2051 only.
+Each query row attends over at most 2,051 selected positions; beyond that the top-k selection is partial and
+`persistent_topk` returns the set in a varying order (§3), which the sparse-attention accumulation follows. §7.1's
+"selection starts at ~33K" was wrong for this path. The existing `patches/determinism` sort
+(`VLLM_QSA_TOPK_SORT=1`) fixes it.
+
+**Result** (`bench/det_check.py`, 3 runs each, fresh salt, one request at a time; `results/det_general_*`,
+`results/det_bisect/`):
+
+| general profile | prompt logprobs, 6 short texts | 3,328-token text | greedy decode, 5×256 tokens |
+|---|---|---|---|
+| stock overlays as shipped | 6/891 positions exact | 183/3328 | 0/5 sequences equal (diverge at token 0-59) |
+| + detalign | 891/891 | 1819/3328 (from 1666) | 5/5, 1280/1280 logprobs exact |
+| + detalign + determinism | 891/891 | 3328/3328 | 5/5, 1280/1280 |
+
+Agent profile (DFlash2) with both overlays: also 4219/4219 prompt positions and 5/5 decodes bit-exact
+(`results/agt_det/det_check.json`). Cost: ~2-5% single-stream decode, 6-10% at 4 streams, ~0.5% prefill
+(`results/det_ab_table.md`), hence opt-in (`DET=1`).
+
+Not covered: batch invariance (a request's bits still depend on what else is in the batch, and on prefix-cache
+hits changing the prefill shape); the stock non-overlay path at long prompts (stock+detalign diverged from
+position 1 at 3,328 tokens, so another order-dependent op lives in a kernel our overlays replace; not chased);
+FP8-KV/1M and prompts beyond one 8K prefill chunk were not retested.

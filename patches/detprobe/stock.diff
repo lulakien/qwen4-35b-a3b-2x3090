@@ -1,0 +1,163 @@
+1299a1300,1461
+> 
+> 
+> # ----[detprobe] per-stage row checksums for determinism (env-gated, default off) ----
+> # QWEN4_DETPROBE=<dir>: every eager (non-capturing) forward with LO <= tokens <= HI appends one JSON line per rank
+> # to <dir>/r<rank>.jsonl: ids, positions, and a bit-exact checksum per token row for the embedding, every decoder
+> # layer (in/out), its sublayers (linear_attn/self_attn/mlp/ple) and the PLE n-gram embedding (inputs, the
+> # prefetch-ids buffer the lookup read, freshly recomputed ids, and the looked-up rows). Run with --enforce-eager.
+> def _detprobe_install():
+>     import json as _json
+>     import os as _os
+> 
+>     import torch as _t
+> 
+>     out_dir = _os.environ.get("QWEN4_DETPROBE", "").strip()
+>     if not out_dir:
+>         return
+>     lo = int(_os.environ.get("QWEN4_DETPROBE_LO", "16"))
+>     hi = int(_os.environ.get("QWEN4_DETPROBE_HI", "64"))
+>     from .ngram_embedding import Qwen4ExpNGramEmbedding as _NG
+> 
+>     st = {"rec": None, "hooked": set()}
+> 
+>     def _cs(x):
+>         if not _t.is_tensor(x) or x.numel() == 0 or x.dim() == 0:
+>             return None
+>         x = x.detach()
+>         if x.dim() == 1:
+>             x = x[:, None]
+>         x = x.reshape(x.shape[0], -1).contiguous()
+>         if x.dtype in (_t.bfloat16, _t.float16):
+>             b = x.view(_t.int16)
+>         elif x.dtype == _t.float32:
+>             b = x.view(_t.int32)
+>         elif x.dtype.itemsize == 1:
+>             b = x.view(_t.int8)
+>         else:
+>             b = x
+>         b = b.to(_t.int64)
+>         w = _t.arange(1, b.shape[1] + 1, device=b.device, dtype=_t.int64)
+>         return (b * w).sum(-1).tolist()
+> 
+>     def _add(name, x):
+>         rec = st["rec"]
+>         if rec is None:
+>             return
+>         if isinstance(x, (tuple, list)):
+>             for i, y in enumerate(x):
+>                 if _t.is_tensor(y):
+>                     _add("%s.%d" % (name, i), y)
+>             return
+>         c = _cs(x)
+>         if c is not None:
+>             rec["s"].append([name, c])
+> 
+>     def _hook(name):
+>         def fn(mod, args, out):
+>             _add(name, out)
+>         return fn
+> 
+>     def _ng_pre(name):
+>         def fn(mod, args):
+>             if st["rec"] is None or len(args) < 4:
+>                 return
+>             _, ids, qsl, ctx = args[:4]
+>             _add(name + ".ids_in", ids)
+>             _add(name + ".qsl", qsl)
+>             _add(name + ".ctx", ctx)
+>             pf = getattr(mod, "_prefetch_ids", None)
+>             if _t.is_tensor(pf) and not pf.is_meta:
+>                 _t.cuda.synchronize()
+>                 _add(name + ".prefetch_ids_buf", pf[: ids.numel()])
+>             fresh = mod.compute_ngram_ids(ids, qsl, ctx)
+>             _add(name + ".ngram_ids_fresh", fresh)
+>         return fn
+> 
+>     def _install(model):
+>         for name, m in model.named_modules():
+>             if id(m) in st["hooked"]:
+>                 continue
+>             st["hooked"].add(id(m))
+>             leaf = name.split(".")[-1]
+>             if isinstance(m, _NG):
+>                 m.register_forward_pre_hook(_ng_pre(name))
+>                 m.register_forward_hook(_hook(name + ".out"))
+>             elif isinstance(m, Qwen4ExpDecoderLayer):
+>                 m.register_forward_pre_hook(
+>                     lambda mod, args, kwargs, n=name: _add(n + ".in", args[0] if args else kwargs.get("hidden_states")),
+>                     with_kwargs=True)
+>                 m.register_forward_hook(_hook(name + ".out"))
+>             elif leaf in ("linear_attn", "self_attn", "mlp", "ple") and "layers." in name:
+>                 m.register_forward_hook(_hook(name))
+>             elif ".mlp." in name and "layers." in name:
+>                 def _pre(mod, args, kwargs, n=name):
+>                     for i, a in enumerate(args):
+>                         _add("%s.arg%d" % (n, i), a)
+>                     for k, v in kwargs.items():
+>                         _add("%s.kw_%s" % (n, k), v)
+>                 m.register_forward_pre_hook(_pre, with_kwargs=True)
+>                 m.register_forward_hook(_hook(name + ".out"))
+>             elif leaf == "embed_tokens":
+>                 m.register_forward_hook(_hook(name))
+> 
+>     import vllm._custom_ops as _ops
+>     import vllm.model_executor.layers.fused_moe.experts.marlin_moe as _mm
+> 
+>     _orig_fmm = _mm._fused_marlin_moe
+>     _orig_gemm = _ops.moe_wna16_marlin_gemm
+>     gemm_n = {"i": 0}
+> 
+>     def _fmm(hidden_states, *a, **kw):
+>         if st["rec"] is not None:
+>             _add("marlin.hs", hidden_states)
+>             for k in ("topk_weights", "topk_ids", "num_tokens_post_padded"):
+>                 _add("marlin." + k, kw.get(k))
+>             for k in ("sorted_token_ids", "expert_ids"):
+>                 v = kw.get(k)
+>                 if _t.is_tensor(v):
+>                     st["rec"]["s"].append(["marlin." + k + ".raw", v.reshape(-1).tolist()])
+>             gemm_n["i"] = 0
+>         return _orig_fmm(hidden_states, *a, **kw)
+> 
+>     def _gemm(a, c, *args, **kw):
+>         out = _orig_gemm(a, c, *args, **kw)
+>         if st["rec"] is not None:
+>             _t.cuda.synchronize()
+>             _add("marlin.gemm%d.a" % gemm_n["i"], a)
+>             _add("marlin.gemm%d.out" % gemm_n["i"], out)
+>             gemm_n["i"] += 1
+>         return out
+> 
+>     _mm._fused_marlin_moe = _fmm
+>     _ops.moe_wna16_marlin_gemm = _gemm
+> 
+>     orig = Qwen4ExpModel.forward
+> 
+>     def fwd(self, input_ids, positions, *a, **kw):
+>         n = positions.shape[-1] if positions is not None else 0
+>         if _t.cuda.is_current_stream_capturing() or not (lo <= n <= hi) or input_ids is None:
+>             return orig(self, input_ids, positions, *a, **kw)
+>         _install(self)
+>         _t.cuda.synchronize()
+>         rank = _t.distributed.get_rank() if _t.distributed.is_initialized() else 0
+>         st["rec"] = {"T": int(n), "ids": input_ids.tolist(), "pos": positions.reshape(-1).tolist()[:n], "s": []}
+>         qsl = kw.get("query_start_loc")
+>         if _t.is_tensor(qsl):
+>             st["rec"]["qsl"] = qsl.tolist()
+>         try:
+>             out = orig(self, input_ids, positions, *a, **kw)
+>             _t.cuda.synchronize()
+>             _add("final", out)
+>             st["rec"]["ids_after"] = input_ids.tolist()
+>         finally:
+>             rec, st["rec"] = st["rec"], None
+>         _os.makedirs(out_dir, exist_ok=True)
+>         with open(_os.path.join(out_dir, "r%d.jsonl" % rank), "a") as f:
+>             f.write(_json.dumps(rec) + "\n")
+>         return out
+> 
+>     Qwen4ExpModel.forward = fwd
+> 
+> 
+> _detprobe_install()

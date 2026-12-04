@@ -7,6 +7,9 @@
 #   NAME [qwen4-w4a16]  PORT [8020]  GPUS [0,1]  TP [2]
 #   MTP [1]          draft tokens for the built-in MTP head; 0 = off
 #   KV [auto]        auto = BF16 KV; fp8 = --kv-cache-dtype fp8 (Triton QSA path byte-decodes fp8 in software on sm_86)
+#   DET [0]          1 = append overlays detalign + determinism: identical requests give bit-identical outputs
+#                    (batch 1, no prefix-cache hit); costs ~2-5% decode, ~0.5% prefill (REPORT section 7)
+#   LOCAL_ARGMAX [0] 1 = MTP drafts take a vocab-parallel argmax (needs draftw8; no full draft-logit gather)
 #   DRAFT_HEAD []    fp8 = MTP draft uses an FP8 weight-only copy of lm_head (target head unchanged)
 #   SPEC [mtp]       mtp = built-in MTP head (MTP tokens); dflash2 = RadixArk DFlash2 drafter, k=7 (needs OVERLAYS
 #                    to include dflash2; drafter at DRAFT_DIR [~/ai/models/qwen4-35b-a3b-dflash2])
@@ -42,9 +45,11 @@ case "${KV:-auto}" in auto) ;; fp8) ARGS+=(--kv-cache-dtype fp8) ;; *) echo "KV=
 case "${ENGRAM:-ram}" in ram) ;; disk) ARGS+=(--engram-config.disk_offload true) ;; *) echo "ENGRAM=ram|disk"; exit 1 ;; esac
 MTP=${MTP:-1}
 OVERLAYS="${OVERLAYS:-}"; OVERLAYS="${OVERLAYS//,/ }"   # comma or space separated
+[ "${DET:-0}" = 1 ] && OVERLAYS="$OVERLAYS detalign determinism"   # batch-1 bitwise-repeatable outputs
 EXTRA_MOUNTS=()
 case "${SPEC:-mtp}" in
   mtp) DH=""; [ -n "${DRAFT_HEAD:-}" ] && DH=",\"draft_lm_head_quantization\":\"$DRAFT_HEAD\""
+       [ "${LOCAL_ARGMAX:-0}" = 1 ] && DH="$DH,\"use_local_argmax_reduction\":true"
        [ "$MTP" != 0 ] && ARGS+=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":$MTP,\"index_share_for_mtp_iteration\":true$DH}") ;;
   dflash2)
     [[ " ${OVERLAYS:-} " == *" dflash2 "* ]] || { echo "SPEC=dflash2 needs OVERLAYS to include dflash2"; exit 1; }

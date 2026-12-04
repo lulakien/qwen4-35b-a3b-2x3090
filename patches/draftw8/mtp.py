@@ -501,6 +501,17 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
         head = _draft_w8_head(self, hidden_states)
         return self.logits_processor(head if head is not None else self.lm_head, hidden_states)
 
+    # sm86 patch: vocab-parallel draft argmax (speculative_config use_local_argmax_reduction). Each rank
+    # takes the argmax of its own vocab shard and only (value, index) pairs are gathered, instead of the
+    # full draft logits. Same token as argmax over the gathered logits (ties resolve to the lower index).
+    def get_top_tokens(
+        self, hidden_states: torch.Tensor, spec_step_idx: int = 0
+    ) -> torch.Tensor:
+        head = _draft_w8_head(self, hidden_states)
+        return self.logits_processor.get_top_tokens(
+            head if head is not None else self.lm_head, hidden_states
+        )
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         def remap_weight_names():
             for name, weight in weights:
