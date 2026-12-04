@@ -25,10 +25,11 @@ Inkling containers and ports (8010-8013) were not touched. The Qwen server is th
 - **general**: MTP k=2, int8 draft head, int8 dense projections (`w8dense`), skinny GEMMs, host/copy-engine all-reduce, QSA tuning, 8192-token prefill chunks. Best for mixed chat, prose and tool use.
 - **agent**: the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. 2.4× the stock speed on code; prose ~13% slower than general; 4-stream prose ~28% slower.
 - `w8dense` is the only overlay that changes model numerics beyond kernel summation order. Against the BF16-dense server, mean |Δlogprob| is 0.030 vs a 0.026 A/A floor, top-1 agreement 98.2% vs 98.6%, and NLL is identical (section 7). Leave it out of `OVERLAYS` for BF16-exact dense weights; the previous BF16-dense profile numbers are `results/final_*`.
-- **long1m** (`launch/long1m.sh`) = the general overlays with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool is 1.16M tokens. Results:
-  - 1.04M-token needle: 3/3, cold TTFT 174 s;
+- **long1m** (`launch/long1m.sh`) = the general overlays (including w8dense) with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool is 1,252,871 tokens. Results (`results/ctx1m_general_w8/`):
+  - 1.04M-token needle: 3/3, cold TTFT 176 s;
   - warm agent turn at 1M: 0.45 s (996,608 cached tokens);
-  - decode at 1M depth: 171-187 tok/s; with `SPEC=dflash2` added: 228 tok/s, needle 3/3, warm turn 0.30 s.
+  - decode at 1M depth: 223 tok/s.
+  - Earlier BF16-dense runs: 1.16M pool, decode at 1M 171-187 tok/s; with `SPEC=dflash2`: 228 tok/s, needle 3/3, warm turn 0.30 s.
 
 Everything beyond stock is opt-in (overlays under `patches/`, bind-mounted read-only over the pinned image). `launch/serve.sh` with no env still launches the stock baseline.
 
@@ -176,11 +177,11 @@ Per-token teacher-forced comparison (`bench/logprob_ref.py`; 4,212 tokens of pro
 - Tool-call streaming parity passes; it re-runs both modes until A/A nondeterminism is ruled out.
 - Needles at 16K/64K/128K/250K pass 3/3 on every profile, with and without w8dense.
 
-`VLLM_BATCH_INVARIANT=1` (bitwise reproducibility, per the vLLM blog) was not tried on sm_86. It is the next step if exact A/B comparisons are needed.
+`VLLM_BATCH_INVARIANT=1` (bitwise reproducibility, per the vLLM blog) fails at startup on this path: `VLLM batch_invariant mode is not supported for GDN_ATTN`. Exact A/B comparisons therefore need the A/A noise floors above; finding the nondeterministic kernels is listed under next steps.
 
 ## 7b. Concurrency, multi-agent and 1M context
 
-Concurrency (`bench/concurrency.py`; 256 forced code tokens per stream, greedy; `results/final_*/concurrency.json`):
+Concurrency (`bench/concurrency.py`; 256 forced code tokens per stream, greedy; measured on the BF16-dense profiles before w8dense; `results/final_*/concurrency.json`):
 
 | streams | general: total tok/s (per stream) | agent: total tok/s (per stream) |
 |---|---|---|
@@ -201,6 +202,12 @@ No errors and no OOM at 8 streams. Peak memory is 22.2-22.4 of 24.6 GB per card.
 
 Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/`. For several interactive agents sharing the server, use `MNBT=2048 launch/general.sh`; for one agent, 8192 is fastest.
 
+**Soak, 20 minutes on `launch/agent.sh` with w8dense** (`bench/soak.py`, `results/soak_agent/`). Two concurrent agent sessions each grow from 20K to 200K tokens of context. Each turn appends 1-3K tokens of tool output and forces a 300-token answer, then the session restarts.
+- 1,458 turns, 0 errors; no OOM, traceback or CUDA error in the server log.
+- TTFT per turn: 0.39 s (median) up to 0.46 s at 150K+, with ~98% of the prompt prefix-cached.
+- Decode per session with 2 running: median 265 tok/s at <50K, 242 at 50-150K, 215 at 150-200K.
+- No drift. Median decode was 233 tok/s in the first quarter and 246 in the last; GPU memory peaked at 22.8 GB in both. GPUs peaked at 72 °C at the 280 W cap. Host RAM rose ~0.65 GB over the 20 minutes.
+
 **1M context** (`launch/long1m.sh`; `results/ctx1m_general_fp8kv/`, `results/ctx1m_agent_fp8kv/`):
 - FP8 KV with 4096-token chunks, 2 sequences and util 0.95 gives a 1,163,231-token pool (DFlash2: 1,152,808).
 - Needles (3 codes): 500K 3/3 with 70 s TTFT; 1.04M 3/3 with 174 s (MTP-2) / 164 s (DFlash2).
@@ -218,6 +225,7 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 - Harness issues found and fixed: the needle answer budget, and the tool-call parity test being too strict (prose preambles, A/A nondeterminism).
 - vLLM's dual-batch overlap (`--enable-dbo`, which has an `all-reduce-overlap` schedule for pure TP) is rejected by the model: `NotImplementedError: Qwen4Exp PLE/QSA does not support dual-batch overlap or microbatching`. Prefill compute/communication overlap would need model work (next steps).
 - Fused split-K reduction in skinny86 (last CTA sums the partials): bit-exact and about 200 fewer launches per step, but only +1-2% end-to-end. Kept.
+- `MNBT=16384`: only a 16K prompt gains (single chunk, 1.82→1.68 s); 64K and 131K are unchanged, and the KV pool shrinks 586K→477K. Kept 8192.
 - Process slips along the way: an unpinned `hf download --include` (fixed), and xet downloads stalling (used `HF_HUB_DISABLE_XET=1`).
 
 ## 9. Reproduce
@@ -237,5 +245,5 @@ Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are 
 1. **Prefill compute/communication overlap.** All-reduce is still about 30% of cold prefill. It needs Qwen4 PLE/QSA support for vLLM's dual-batch overlap (rejected today), or a model-level split of each chunk into two micro-batches so one's all-reduce overlaps the other's GEMMs. Expected 15-25% on cold TTFT, which also shortens multi-agent stalls.
 2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
 3. **Marlin MoE and the remaining decode overhead**: Marlin MoE (~1.3 ms/step) and the hostar all-reduces (~1 ms/step) now dominate decode. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
-4. Try `VLLM_BATCH_INVARIANT=1` on sm_86 for exact A/B comparisons.
+4. Bitwise-repeatable batch-1 outputs: batch-invariant mode rejects GDN, so the nondeterministic ops have to be found and pinned one by one (`notes/determinism-sm86.md` once that study lands).
 5. Calibrated quantization (GPTQ/AutoRound on the experts) instead of RTN, once transformers supports qwen4 calibration; current NLL already matches Qwen's FP8 within noise.

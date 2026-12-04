@@ -1,0 +1,113 @@
+{
+ "seed": 775649151,
+ "model_limit": 1048576,
+ "lengths": {
+  "1040000": {
+   "effective_target": 1040000,
+   "fractions": [
+    0.1,
+    0.5,
+    0.9
+   ],
+   "cut_chars": 3801248,
+   "positions_chars": [
+    380124,
+    1900624,
+    3421123
+   ],
+   "tokens": 1038319,
+   "target": 1040000,
+   "error_frac": 0.0016163461538461538,
+   "codes": {
+    "ALPHA": "jade-raven-8661",
+    "BRAVO": "jade-shrike-8404",
+    "CHARLIE": "rust-osprey-4699"
+   },
+   "runs": [
+    {
+     "prompt_tokens": 1038342,
+     "ttft_s": 175.65527720299724,
+     "wall_s": 175.8351572270003,
+     "decode_tok_s": 205.80465464874558,
+     "finish_reason": "stop",
+     "completion_tokens": 38,
+     "recall": 3,
+     "recall_str": "3/3",
+     "found": [
+      "ALPHA",
+      "BRAVO",
+      "CHARLIE"
+     ],
+     "prefix_hits": 0,
+     "answer": "ALPHA: jade-raven-8661\nBRAVO: jade-shrike-8404\nCHARLIE: rust-osprey-4699",
+     "codes": {
+      "ALPHA": "jade-raven-8661",
+      "BRAVO": "jade-shrike-8404",
+      "CHARLIE": "rust-osprey-4699"
+     }
+    }
+   ],
+   "recall_best": 3,
+   "recall_mean": 3.0
+  }
+ },
+ "meta": {
+  "timestamp": "2026-12-04T15:00:47+03:00",
+  "base": "http://127.0.0.1:8020",
+  "model": "qwen4-35b-a3b-w4a16",
+  "python": "3.14.10",
+  "gpus": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 277.34,
+    "clocks_sm": 1845,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22386,
+    "temperature_gpu": 71.72,
+    "utilization_gpu": 100
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 277.61,
+    "clocks_sm": 1815,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22402,
+    "temperature_gpu": 67.88,
+    "utilization_gpu": 100
+   }
+  ],
+  "host_memory": {
+   "total_mib": 61399,
+   "available_mib": 17394,
+   "used_mib": 44004
+  },
+  "server_models": {
+   "object": "list",
+   "data": [
+    {
+     "id": "qwen4-35b-a3b-w4a16",
+     "object": "model",
+     "created": 1796385647,
+     "owned_by": "vllm-frontend-rs",
+     "root": "/models/model",
+     "parent": null,
+     "max_model_len": 1048576
+    }
+   ]
+  },
+  "args": {
+   "lengths_pos": [],
+   "lengths": "1040000",
+   "reps": 1,
+   "max_tokens": 256,
+   "seed": null,
+   "out": "results/ctx1m_general_w8/needle.json"
+  }
+ }
+}

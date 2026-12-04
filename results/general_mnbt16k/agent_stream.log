@@ -1,0 +1,14 @@
+system prompt 463 tokens; model_limit=262144
+[16k] target=16384 user~15875 err=0.19%
+[16k] warmup 1/1 done
+[16k] rep 1/3: cold ttft=1675ms prefill=9779 tok/s; warm ttft=68ms hits=16320 decode=296.5 tok/s AL=2.428571428571429
+[16k] rep 2/3: cold ttft=1677ms prefill=9773 tok/s; warm ttft=72ms hits=16320 decode=302.5 tok/s AL=2.475728155339806
+[16k] rep 3/3: cold ttft=1678ms prefill=9766 tok/s; warm ttft=67ms hits=16320 decode=305.7 tok/s AL=2.5
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=7568ms prefill=8686 tok/s; warm ttft=118ms hits=65280 decode=327.6 tok/s AL=2.741935483870968
+[64k] rep 2/2: cold ttft=7551ms prefill=8705 tok/s; warm ttft=118ms hits=65280 decode=292.1 tok/s AL=2.4380952380952383
+[131k] target=131072 user~130914 err=0.25%
+[131k] warmup 1/1 done
+[131k] rep 1/1: cold ttft=15678ms prefill=8383 tok/s; warm ttft=63ms hits=131648 decode=309.9 tok/s AL=2.612244897959184
+wrote results/general_mnbt16k/agent_stream.json
