@@ -1,0 +1,1020 @@
+--- ../qsa86/qsa.py	2026-12-04 13:21:07.554182826 +0300
++++ qsa.py	2026-12-04 20:29:10.653667320 +0300
+@@ -4,6 +4,7 @@
+ 
+ import os
+ from functools import lru_cache
++from typing import NamedTuple
+ 
+ import torch
+ 
+@@ -759,6 +760,787 @@
+     return BLOCK_N, num_warps, num_tiles, num_splits
+ 
+ 
++# --------------------------------------------------------------------------
++# QWEN4_QSAMR: multi-row prefill kernel for sm_86 (opt-in, bf16 logical-index
++# prefill only). One program attends ROWS adjacent query rows (M = ROWS *
++# group_size MMA rows): a prep kernel builds, per row block, the sorted union of
++# the rows' selected compressed blocks with a per-row selection bitmask (plus
++# each row's open-group tail), and the attention kernel streams every union
++# K/V tile once for all ROWS rows, masking each row to exactly its own
++# selection. Same attention as _qsa_sparse_paged_gqa_splitk_kernel (scale,
++# -1e20 masking, exp2 online softmax, bf16 P, bf16 output rounding, sigmoid
++# gate); only the fp32 accumulation order differs. The union order is a pure
++# function of the selected set (sorted block ids), so the output does not
++# depend on the order top-k emits the ids. No atomics.
++# --------------------------------------------------------------------------
++
++# Union entries hold (slot << 16) | block_id: block ids must fit in 16 bits.
++_QSAMR_MAX_BLOCK_IDS = 1 << 16
++
++
++@lru_cache(maxsize=1)
++def _is_qsamr() -> bool:
++    """True on sm_86 with the multi-row prefill kernel enabled (QWEN4_QSAMR=1)."""
++    return (
++        os.environ.get("QWEN4_QSAMR", "0") == "1"
++        and current_platform.get_device_capability() == (8, 6)
++    )
++
++
++class _QsamrParams(NamedTuple):
++    min_rows: int  # prefill calls with fewer rows keep split-K
++    block_rows: int  # query rows per program (M = block_rows * group size)
++    block_n: int  # union columns (tokens) per tile
++    num_warps: int
++    num_stages: int
++    num_dv: int  # head-dim chunks of the PV product / accumulator
++    fallback_pct: int  # blocks with union pairs > pct% of selected pairs use split-K
++
++
++def _parse_qsamr_params(raw: str) -> _QsamrParams:
++    """Parse "min_rows,block_rows,block_n,num_warps,num_stages,num_dv,
++    fallback_pct"; missing fields keep the defaults."""
++    vals = list(_QSAMR_DEFAULTS)
++    for i, part in enumerate(raw.split(",")[:7] if raw else []):
++        vals[i] = int(part)
++    return _QsamrParams(*vals)
++
++
++@lru_cache(maxsize=1)
++def _qsamr_params() -> _QsamrParams:
++    """Launch parameters; QWEN4_QSAMR_CONFIG overrides them for tuning."""
++    return _parse_qsamr_params(os.environ.get("QWEN4_QSAMR_CONFIG", ""))
++
++
++# Measured on an RTX 3090 (notes/qsamr.md).
++_QSAMR_DEFAULTS = _QsamrParams(
++    min_rows=513,
++    block_rows=8,
++    block_n=64,
++    num_warps=4,
++    num_stages=1,
++    num_dv=4,
++    fallback_pct=300,
++)
++
++
++@triton.jit
++def _qsamr_max_combine(a, b):
++    return tl.maximum(a, b)
++
++
++@triton.jit(
++    do_not_specialize=["num_rows", "num_requests", "num_cache_blocks"],
++    do_not_specialize_on_alignment=["positions_ptr", "token_to_req_ptr"],
++)
++def _qsamr_union_kernel(
++    indices_ptr,
++    positions_ptr,
++    token_to_req_ptr,
++    block_table_ptr,
++    meta_ptr,
++    row_ptr,
++    count_ptr,
++    stride_indices_row,
++    stride_table_req,
++    num_rows,
++    num_requests,
++    num_cache_blocks,
++    BLOCK_TOPK: tl.constexpr,
++    TOPK_PAD: tl.constexpr,
++    COMPRESS_RATIO: tl.constexpr,
++    PAGE_SIZE: tl.constexpr,
++    PAGE_TABLE_WIDTH: tl.constexpr,
++    ROWS: tl.constexpr,
++    UNION_STRIDE: tl.constexpr,
++    LOG2_ROWS: tl.constexpr,
++    FALLBACK_PCT: tl.constexpr,
++) -> None:
++    """Per row block: the sorted union of its rows' selected compressed blocks.
++
++    Entry e of block b (e < count[b]):
++      meta[b, e]  = row bits (0..15: row r of the block selected the block;
++                    the open group's block id for tail entries)
++                    | slot << 16 | tail << 20 | loadable tokens << 21
++      row[b, e]   = physical cache row (page * PAGE_SIZE + offset) of its first token
++    A row's request slot is the first row of the block with the same request.
++    The sorted (slot, block) entries come first, then one tail entry per
++    distinct (slot, open group) of the rows' open-group tails (tail bit set; the
++    attention kernel masks each row to its own tail). Loadable tokens is 0 for
++    entries the split-K kernel would mask (invalid request, page >= table
++    width, physical page out of range), COMPRESS_RATIO for selected blocks and
++    the longest tail in the block for tail entries.
++    """
++    block = tl.program_id(0)
++    r = tl.arange(0, ROWS)
++    rows = block * ROWS + r
++    in_range = rows < num_rows
++    request = tl.load(token_to_req_ptr + rows, mask=in_range, other=-1)
++    position = tl.load(positions_ptr + rows, mask=in_range, other=-1)
++    row_ok = in_range & (request >= 0) & (request < num_requests)
++    seq_len = tl.maximum(position.to(tl.int32) + 1, 0)
++    visible = seq_len // COMPRESS_RATIO
++    expanded = tl.minimum(visible, BLOCK_TOPK)
++    same = request[:, None] == request[None, :]
++    slot = tl.min(tl.where(same, r[None, :], ROWS), axis=1)
++    MAX_BLOCK_ID: tl.constexpr = PAGE_TABLE_WIDTH * PAGE_SIZE // COMPRESS_RATIO
++
++    cols = tl.arange(0, TOPK_PAD)
++    ids = tl.load(
++        indices_ptr + rows[:, None].to(tl.int64) * stride_indices_row + cols[None, :],
++        mask=row_ok[:, None] & (cols[None, :] < expanded[:, None]),
++        other=-1,
++    )
++    # Ids >= MAX_BLOCK_ID map to pages >= PAGE_TABLE_WIDTH, which split-K
++    # masks token by token: drop them.
++    ok = (ids >= 0) & (ids < MAX_BLOCK_ID)
++    packed = (((slot[:, None] << 16) | ids) << 4) | r[:, None]
++    key = tl.where(ok, packed, 0x7FFFFFFF)
++    N: tl.constexpr = ROWS * TOPK_PAD
++    # When every row's ids are monotone (ascending, or descending as with
++    # VLLM_QSA_TOPK_SORT=1) the rows only need log2(ROWS) bitonic merge levels;
++    # anything else takes a full bitonic sort. Both give the same sorted keys.
++    nxt_col = tl.minimum(cols + 1, TOPK_PAD - 1)
++    key_desc = tl.where(ok, packed, -1)
++    ascending = tl.min(
++        (key <= tl.gather(key, tl.broadcast_to(nxt_col[None, :], key.shape), 1)).to(
++            tl.int32
++        ),
++        axis=1,
++    )
++    descending = tl.min(
++        (
++            key_desc
++            >= tl.gather(key_desc, tl.broadcast_to(nxt_col[None, :], key.shape), 1)
++        ).to(tl.int32),
++        axis=1,
++    )
++    monotone = tl.min(tl.maximum(ascending, descending), axis=0) == 1
++    if monotone:
++        runs = tl.where(ascending[:, None] == 1, key, tl.flip(key_desc, 1))
++        for level in tl.static_range(LOG2_ROWS):
++            # Reverse every second run so each pair forms a bitonic sequence.
++            pair_row = tl.arange(0, ROWS >> level)
++            runs = tl.where((pair_row % 2 == 1)[:, None], tl.flip(runs, 1), runs)
++            runs = tl.bitonic_merge(
++                tl.reshape(runs, [ROWS >> (level + 1), TOPK_PAD << (level + 1)]), 1
++            )
++        flat = tl.reshape(runs, [N])
++    else:
++        flat = tl.sort(tl.reshape(key, [N]))
++    key = flat
++    idx = tl.arange(0, N)
++    prev = tl.gather(key, tl.maximum(idx - 1, 0), 0)
++    nxt = tl.gather(key, tl.minimum(idx + 1, N - 1), 0)
++    valid = (key >= 0) & (key != 0x7FFFFFFF)
++    entry = key >> 4
++    # A row listing the same block twice contributes its bit once.
++    first_key = (idx == 0) | (key != prev)
++    seg_first = (idx == 0) | (entry != (prev >> 4))
++    seg_last = (idx == N - 1) | (entry != (nxt >> 4))
++    bits = tl.where(valid & first_key, 1 << (key & 15), 0)
++    # Segmented OR of distinct bits == segmented sum.
++    incl = tl.cumsum(bits, 0)
++    seg_base = tl.associative_scan(
++        tl.where(seg_first, incl - bits, 0), 0, _qsamr_max_combine
++    )
++    keep = valid & seg_last
++    row_bits = incl - seg_base
++    base = block.to(tl.int64) * UNION_STRIDE
++
++    # Open-group tails: one entry per distinct (slot, group) with a tail; its
++    # extent is the longest tail of the rows sharing it.
++    tail_len = seq_len - visible * COMPRESS_RATIO
++    has_tail = row_ok & (tail_len > 0) & (visible < MAX_BLOCK_ID)
++    tail_key = (slot << 16) | visible
++    same_tail = (tail_key[:, None] == tail_key[None, :]) & has_tail[None, :]
++    earlier = (same_tail & (r[None, :] < r[:, None])).to(tl.int32)
++    tail_active = has_tail & (tl.max(earlier, axis=1) == 0)
++    extent = tl.max(tl.where(same_tail, tail_len[None, :], 0), axis=1)
++    tail_meta = visible | (slot << 16) | (1 << 20)
++    keep_i = keep.to(tl.int32)
++    count = tl.sum(keep_i, 0)
++    total = count + tl.sum(tail_active.to(tl.int32), 0)
++
++    out_pos = tl.cumsum(keep_i, 0) - 1
++    tl.store(
++        meta_ptr + base + out_pos,
++        row_bits | ((entry >> 16) << 16) | (COMPRESS_RATIO << 21),
++        mask=keep,
++    )
++    # The row slot holds the block id until the page pass resolves it.
++    tl.store(row_ptr + base + out_pos, entry & 0xFFFF, mask=keep)
++    tail_pos = count + tl.cumsum(tail_active.to(tl.int32), 0) - 1
++    tl.store(meta_ptr + base + tail_pos, tail_meta | (extent << 21), mask=tail_active)
++    tl.store(row_ptr + base + tail_pos, visible, mask=tail_active)
++    # Fallback: when the block's union is so wide that ROWS x union columns
++    # cost more than the rows' own selections through split-K, mark the block
++    # (count -1) for the per-row split-K launch and write no entries.
++    selection = tl.sum(
++        tl.where(row_ok, tl.minimum(visible, BLOCK_TOPK) * COMPRESS_RATIO + tail_len, 0),
++        0,
++    )
++    fallback = (FALLBACK_PCT > 0) & (
++        total * (COMPRESS_RATIO * ROWS * 100) > selection * FALLBACK_PCT
++    )
++    tl.store(count_ptr + block, tl.where(fallback, -1, total))
++    total = tl.where(fallback, 0, total)
++
++    # Resolve physical cache rows over the written entries (coalesced; a CTA
++    # barrier makes the stores above visible to every thread).
++    tl.debug_barrier()
++    CHUNK: tl.constexpr = 1024
++    for chunk in range(0, tl.cdiv(total, CHUNK)):
++        e = chunk * CHUNK + tl.arange(0, CHUNK)
++        e_ok = e < total
++        meta = tl.load(meta_ptr + base + e, mask=e_ok, other=0)
++        group = tl.load(row_ptr + base + e, mask=e_ok, other=0)
++        request_e = tl.load(
++            token_to_req_ptr + block * ROWS + ((meta >> 16) & 15), mask=e_ok, other=0
++        )
++        phys = tl.load(
++            block_table_ptr
++            + request_e * stride_table_req
++            + group * COMPRESS_RATIO // PAGE_SIZE,
++            mask=e_ok,
++            other=-1,
++        )
++        loadable = (phys >= 0) & (phys < num_cache_blocks)
++        tl.store(
++            meta_ptr + base + e,
++            tl.where(loadable, meta, meta & -14680065),  # clear bits 21..23
++            mask=e_ok,
++        )
++        tl.store(
++            row_ptr + base + e,
++            tl.maximum(phys, 0) * PAGE_SIZE + (group * COMPRESS_RATIO) % PAGE_SIZE,
++            mask=e_ok,
++        )
++
++
++@triton.jit
++def _qsamr_load_v(v_ptrs, valid, d0, DV: tl.constexpr):
++    dims = d0 + tl.arange(0, DV)
++    return tl.load(v_ptrs + dims[None, :], mask=valid[:, None], other=0.0)
++
++
++@triton.jit
++def _qsamr_store_chunk(
++    acc,
++    inv_normalizer,
++    has_values,
++    out_ptrs,
++    gate_ptrs,
++    in_m,
++    d0,
++    DV: tl.constexpr,
++    OUT_DTYPE: tl.constexpr,
++):
++    dims = d0 + tl.arange(0, DV)
++    o = tl.where(has_values[:, None], acc * inv_normalizer[:, None], 0.0)
++    # Same BF16 attention-output rounding before the FP32 gate as split-K.
++    o = o.to(OUT_DTYPE).to(tl.float32)
++    gate = tl.load(gate_ptrs + dims[None, :], mask=in_m[:, None], other=0.0)
++    o = o * tl.sigmoid(gate.to(tl.float32))
++    tl.store(out_ptrs + dims[None, :], o, mask=in_m[:, None])
++
++
++@triton.jit(
++    do_not_specialize=["num_rows", "num_requests"],
++    do_not_specialize_on_alignment=["positions_ptr", "token_to_req_ptr"],
++)
++def _qsamr_attention_kernel(
++    q_ptr,
++    k_cache_ptr,
++    v_cache_ptr,
++    positions_ptr,
++    token_to_req_ptr,
++    meta_ptr,
++    row_ptr,
++    count_ptr,
++    output_ptr,
++    softmax_scale,
++    output_scale,
++    output_gate_ptr,
++    stride_q_row,
++    stride_q_head,
++    stride_k_block,
++    stride_k_token,
++    stride_k_head,
++    stride_v_block,
++    stride_v_token,
++    stride_v_head,
++    stride_output_row,
++    stride_output_head,
++    stride_output_gate_row,
++    stride_output_gate_head,
++    num_rows,
++    num_requests,
++    COMPRESS_RATIO: tl.constexpr,
++    PAGE_SIZE: tl.constexpr,
++    GROUP_SIZE: tl.constexpr,
++    HEAD_DIM: tl.constexpr,
++    ROWS: tl.constexpr,
++    BLOCK_N: tl.constexpr,
++    UNION_STRIDE: tl.constexpr,
++    NUM_DV: tl.constexpr,
++) -> None:
++    """ROWS query rows x GROUP_SIZE heads (M = ROWS * GROUP_SIZE) over the
++    block's union entries. The PV product and accumulator are split into
++    NUM_DV head-dim chunks (1, 2 or 4) so that each dot has N <= M: Triton
++    then lays the warps out along M (one 16-row MMA slab per warp, row
++    reductions inside a warp) instead of along N.
++"""
++    block = tl.program_id(0)
++    kv_head = tl.program_id(1)
++    count = tl.load(count_ptr + block)
++    if count < 0:
++        return  # fallback block: _qsamr_fallback_kernel attends its rows
++    base = block.to(tl.int64) * UNION_STRIDE
++    BLOCK_M: tl.constexpr = ROWS * GROUP_SIZE
++    ENTRIES: tl.constexpr = BLOCK_N // COMPRESS_RATIO
++    DV: tl.constexpr = HEAD_DIM // NUM_DV
++
++    m = tl.arange(0, BLOCK_M)
++    r_m = m // GROUP_SIZE
++    h_m = m % GROUP_SIZE
++    row_m = block * ROWS + r_m
++    in_m = row_m < num_rows
++    request_m = tl.load(token_to_req_ptr + row_m, mask=in_m, other=-1)
++    position_m = tl.load(positions_ptr + row_m, mask=in_m, other=-1)
++    row_ok_m = in_m & (request_m >= 0) & (request_m < num_requests)
++    seq_len_m = tl.maximum(position_m.to(tl.int32) + 1, 0)
++    group_m = seq_len_m // COMPRESS_RATIO
++    tail_len_m = seq_len_m - group_m * COMPRESS_RATIO
++    # Same slot rule as the prep kernel; rows that attend nothing (invalid
++    # request, out of range) get a slot no entry has.
++    r = tl.arange(0, ROWS)
++    request_r = tl.load(
++        token_to_req_ptr + block * ROWS + r, mask=block * ROWS + r < num_rows, other=-1
++    )
++    slot_m = tl.min(
++        tl.where(request_m[:, None] == request_r[None, :], r[None, :], ROWS), axis=1
++    )
++    slot_m = tl.where(row_ok_m, slot_m, 31)
++
++    dim_offsets = tl.arange(0, HEAD_DIM)
++    first_head = kv_head * GROUP_SIZE
++    query = tl.load(
++        q_ptr
++        + row_m[:, None].to(tl.int64) * stride_q_row
++        + (first_head + h_m[:, None]) * stride_q_head
++        + dim_offsets[None, :],
++        mask=in_m[:, None],
++        other=0.0,
++    )
++
++    max_value = tl.full((BLOCK_M,), -1.0e20, dtype=tl.float32)
++    normalizer = tl.zeros((BLOCK_M,), dtype=tl.float32)
++    acc0 = tl.zeros((BLOCK_M, DV), dtype=tl.float32)
++    acc1 = tl.zeros((BLOCK_M, DV), dtype=tl.float32)
++    acc2 = tl.zeros((BLOCK_M, DV), dtype=tl.float32)
++    acc3 = tl.zeros((BLOCK_M, DV), dtype=tl.float32)
++    score_scale = softmax_scale * 1.4426950408889634
++
++    column_offsets = tl.arange(0, BLOCK_N)
++    entry_offsets = column_offsets // COMPRESS_RATIO
++    within = column_offsets % COMPRESS_RATIO
++    for tile in range(0, tl.cdiv(count, ENTRIES)):
++        e = tile * ENTRIES + entry_offsets
++        e_ok = e < count
++        meta = tl.load(meta_ptr + base + e, mask=e_ok, other=0)
++        cache_row = tl.load(row_ptr + base + e, mask=e_ok, other=0) + within
++        valid = within < ((meta >> 21) & 7)
++        cache_page = (cache_row // PAGE_SIZE).to(tl.int64)
++        page_offset = cache_row % PAGE_SIZE
++        keys = tl.load(
++            k_cache_ptr
++            + cache_page[None, :] * stride_k_block
++            + page_offset[None, :] * stride_k_token
++            + kv_head * stride_k_head
++            + dim_offsets[:, None],
++            mask=valid[None, :],
++            other=0.0,
++        )
++        v_ptrs = (
++            v_cache_ptr
++            + cache_page[:, None] * stride_v_block
++            + page_offset[:, None] * stride_v_token
++            + kv_head * stride_v_head
++        )
++        v0 = _qsamr_load_v(v_ptrs, valid, 0, DV)
++        if NUM_DV >= 2:
++            v1 = _qsamr_load_v(v_ptrs, valid, DV, DV)
++        if NUM_DV == 4:
++            v2 = _qsamr_load_v(v_ptrs, valid, 2 * DV, DV)
++            v3 = _qsamr_load_v(v_ptrs, valid, 3 * DV, DV)
++        # Row m attends column n iff n's entry is in m's request slot and m
++        # selected n's block, or it is m's own open-group tail entry and n is
++        # within m's tail.
++        slot_n = (meta >> 16) & 15
++        is_tail = ((meta >> 20) & 1) != 0
++        selected = (((meta[None, :] >> r_m[:, None]) & 1) != 0) & ~is_tail[None, :]
++        in_tail = (
++            is_tail[None, :]
++            & ((meta[None, :] & 0xFFFF) == group_m[:, None])
++            & (within[None, :] < tail_len_m[:, None])
++        )
++        attend = (
++            (selected | in_tail)
++            & (slot_m[:, None] == slot_n[None, :])
++            & valid[None, :]
++        )
++        scores = tl.dot(query, keys)
++        scores *= score_scale
++        scores = tl.where(attend, scores, -1.0e20)
++        next_max = tl.maximum(max_value, tl.max(scores, axis=1))
++        alpha = tl.math.exp2(max_value - next_max)
++        probabilities = tl.where(attend, tl.math.exp2(scores - next_max[:, None]), 0.0)
++        p = probabilities.to(v0.dtype)
++        acc0 = tl.dot(p, v0, acc=acc0 * alpha[:, None])
++        if NUM_DV >= 2:
++            acc1 = tl.dot(p, v1, acc=acc1 * alpha[:, None])
++        if NUM_DV == 4:
++            acc2 = tl.dot(p, v2, acc=acc2 * alpha[:, None])
++            acc3 = tl.dot(p, v3, acc=acc3 * alpha[:, None])
++        normalizer = normalizer * alpha + tl.sum(probabilities, axis=1)
++        max_value = next_max
++
++    has_values = normalizer > 0
++    inv_normalizer = output_scale / tl.maximum(normalizer, 1.0e-20)
++    out_ptrs = (
++        output_ptr
++        + row_m[:, None].to(tl.int64) * stride_output_row
++        + (first_head + h_m[:, None]) * stride_output_head
++    )
++    gate_ptrs = (
++        output_gate_ptr
++        + row_m[:, None].to(tl.int64) * stride_output_gate_row
++        + (first_head + h_m[:, None]) * stride_output_gate_head
++    )
++    OUT_DTYPE: tl.constexpr = output_ptr.dtype.element_ty
++    _qsamr_store_chunk(
++        acc0, inv_normalizer, has_values, out_ptrs, gate_ptrs, in_m, 0, DV, OUT_DTYPE
++    )
++    if NUM_DV >= 2:
++        _qsamr_store_chunk(
++            acc1, inv_normalizer, has_values, out_ptrs, gate_ptrs, in_m, DV, DV,
++            OUT_DTYPE,
++        )
++    if NUM_DV == 4:
++        _qsamr_store_chunk(
++            acc2, inv_normalizer, has_values, out_ptrs, gate_ptrs, in_m, 2 * DV, DV,
++            OUT_DTYPE,
++        )
++        _qsamr_store_chunk(
++            acc3, inv_normalizer, has_values, out_ptrs, gate_ptrs, in_m, 3 * DV, DV,
++            OUT_DTYPE,
++        )
++
++
++@triton.jit(
++    do_not_specialize=["num_rows", "num_requests", "num_cache_blocks"],
++    do_not_specialize_on_alignment=["positions_or_counts_ptr", "token_to_req_ptr"],
++)
++def _qsamr_fallback_kernel(
++    count_ptr,
++    q_ptr,
++    k_cache_ptr,
++    v_cache_ptr,
++    indices_ptr,
++    positions_or_counts_ptr,
++    block_table_ptr,
++    token_to_req_ptr,
++    output_ptr,
++    softmax_scale,
++    output_scale,
++    output_gate_ptr,
++    stride_q_row,
++    stride_q_head,
++    stride_k_block,
++    stride_k_token,
++    stride_k_head,
++    stride_v_block,
++    stride_v_token,
++    stride_v_head,
++    stride_indices_row,
++    stride_table_req,
++    stride_output_row,
++    stride_output_head,
++    stride_output_gate_row,
++    stride_output_gate_head,
++    num_rows,
++    num_cache_blocks,
++    num_requests,
++    ROWS: tl.constexpr,
++    TOPK: tl.constexpr,
++    BLOCK_TOPK: tl.constexpr,
++    COMPRESS_RATIO: tl.constexpr,
++    PAGE_SIZE: tl.constexpr,
++    PAGE_TABLE_WIDTH: tl.constexpr,
++    GROUP_SIZE: tl.constexpr,
++    HEAD_DIM: tl.constexpr,
++    NUM_QUERY_HEADS: tl.constexpr,
++    NUM_TILES: tl.constexpr,
++    BLOCK_M: tl.constexpr,
++    BLOCK_N: tl.constexpr,
++) -> None:
++    """The split-K kernel (one split) for the rows of fallback blocks only."""
++    if tl.load(count_ptr + tl.program_id(0) // ROWS) >= 0:
++        return
++    _qsa_sparse_paged_gqa_splitk_kernel(
++        q_ptr,
++        k_cache_ptr,
++        v_cache_ptr,
++        indices_ptr,
++        positions_or_counts_ptr,
++        block_table_ptr,
++        token_to_req_ptr,
++        output_ptr,
++        output_ptr,
++        output_ptr,
++        softmax_scale,
++        output_scale,
++        output_gate_ptr,
++        stride_q_row,
++        stride_q_head,
++        stride_k_block,
++        stride_k_token,
++        stride_k_head,
++        stride_v_block,
++        stride_v_token,
++        stride_v_head,
++        stride_indices_row,
++        1,
++        stride_table_req,
++        stride_output_row,
++        stride_output_head,
++        stride_output_gate_row,
++        stride_output_gate_head,
++        num_rows,
++        num_cache_blocks,
++        num_requests,
++        TOPK,
++        BLOCK_TOPK,
++        COMPRESS_RATIO,
++        PAGE_SIZE,
++        PAGE_TABLE_WIDTH,
++        GROUP_SIZE,
++        HEAD_DIM,
++        NUM_QUERY_HEADS,
++        1,
++        NUM_TILES,
++        BLOCK_M,
++        BLOCK_N,
++        0,
++    )
++
++
++def _qsamr_union_width(block_rows: int, block_topk: int) -> int:
++    return block_rows * triton.next_power_of_2(block_topk) + block_rows
++
++
++def _use_qsamr(
++    q: torch.Tensor,
++    k_cache: torch.Tensor,
++    block_table: torch.Tensor,
++    use_prefill_config: bool,
++    is_fp8: bool,
++    valid_counts: torch.Tensor | None,
++    compress_ratio: int,
++) -> bool:
++    """Multi-row prefill dispatch: QWEN4_QSAMR=1 on sm_86, bf16 logical-index
++    prefill with at least min_rows rows; everything else keeps split-K."""
++    if not use_prefill_config or is_fp8 or valid_counts is not None:
++        return False
++    if not _is_qsamr():
++        return False
++    p = _qsamr_params()
++    group_size = q.shape[1] // k_cache.shape[2]
++    page_size = k_cache.shape[1]
++    return (
++        q.shape[0] >= p.min_rows
++        and group_size & (group_size - 1) == 0
++        and 2 <= p.block_rows <= 16
++        and p.block_rows & (p.block_rows - 1) == 0
++        and p.block_rows * group_size >= 16
++        and compress_ratio in (1, 2, 4)  # entry token count is a 3-bit field
++        and page_size % compress_ratio == 0
++        and block_table.shape[1] * page_size // compress_ratio
++        <= _QSAMR_MAX_BLOCK_IDS
++        and p.block_n % compress_ratio == 0
++        and p.num_dv in (1, 2, 4)
++        and q.shape[2] % (16 * p.num_dv) == 0
++    )
++
++
++def _qsamr_prepare(
++    indices: torch.Tensor,
++    positions: torch.Tensor,
++    token_to_req: torch.Tensor,
++    block_table: torch.Tensor,
++    k_cache: torch.Tensor,
++    compress_ratio: int,
++    block_rows: int,
++    fallback_pct: int = 0,
++) -> tuple[torch.Tensor, torch.Tensor]:
++    """Union prep: ([2, blocks, width] meta/row entries, [blocks] counts; -1
++    marks a fallback block)."""
++    num_rows = indices.shape[0]
++    block_topk = indices.shape[1]
++    num_blocks = triton.cdiv(num_rows, block_rows)
++    union_width = _qsamr_union_width(block_rows, block_topk)
++    meta = torch.empty(
++        (2, num_blocks, union_width), dtype=torch.int32, device=indices.device
++    )
++    counts = torch.empty((num_blocks,), dtype=torch.int32, device=indices.device)
++    _qsamr_union_kernel[(num_blocks,)](
++        indices,
++        positions,
++        token_to_req,
++        block_table,
++        meta[0],
++        meta[1],
++        counts,
++        indices.stride(0),
++        block_table.stride(0),
++        num_rows,
++        block_table.shape[0],
++        k_cache.shape[0],
++        BLOCK_TOPK=block_topk,
++        TOPK_PAD=triton.next_power_of_2(block_topk),
++        COMPRESS_RATIO=compress_ratio,
++        PAGE_SIZE=k_cache.shape[1],
++        PAGE_TABLE_WIDTH=block_table.shape[1],
++        ROWS=block_rows,
++        UNION_STRIDE=union_width,
++        LOG2_ROWS=block_rows.bit_length() - 1,
++        FALLBACK_PCT=fallback_pct,
++        num_warps=16 if block_rows >= 16 else 8,
++        num_stages=1,
++    )
++    return meta, counts
++
++
++def _qsa_sparse_paged_multirow(
++    q: torch.Tensor,
++    k_cache: torch.Tensor,
++    v_cache: torch.Tensor,
++    indices: torch.Tensor,
++    block_table: torch.Tensor,
++    token_to_req: torch.Tensor,
++    out: torch.Tensor,
++    output_gate_view: torch.Tensor,
++    softmax_scale: float,
++    output_scale: float,
++    positions: torch.Tensor,
++    compress_ratio: int,
++    params: "_QsamrParams | None" = None,
++) -> torch.Tensor:
++    """Prep (union) + multi-row attention; see the block comment above."""
++    p = params if params is not None else _qsamr_params()
++    num_rows = q.shape[0]
++    num_blocks = triton.cdiv(num_rows, p.block_rows)
++    union_width = _qsamr_union_width(p.block_rows, indices.shape[1])
++    meta, counts = _qsamr_prepare(
++        indices,
++        positions,
++        token_to_req,
++        block_table,
++        k_cache,
++        compress_ratio,
++        p.block_rows,
++        p.fallback_pct,
++    )
++    _qsamr_attention_kernel[(num_blocks, k_cache.shape[2])](
++        q,
++        k_cache,
++        v_cache,
++        positions,
++        token_to_req,
++        meta[0],
++        meta[1],
++        counts,
++        out,
++        softmax_scale,
++        output_scale,
++        output_gate_view,
++        q.stride(0),
++        q.stride(1),
++        k_cache.stride(0),
++        k_cache.stride(1),
++        k_cache.stride(2),
++        v_cache.stride(0),
++        v_cache.stride(1),
++        v_cache.stride(2),
++        out.stride(0),
++        out.stride(1),
++        output_gate_view.stride(0),
++        output_gate_view.stride(1),
++        num_rows,
++        block_table.shape[0],
++        COMPRESS_RATIO=compress_ratio,
++        PAGE_SIZE=k_cache.shape[1],
++        GROUP_SIZE=q.shape[1] // k_cache.shape[2],
++        HEAD_DIM=q.shape[2],
++        ROWS=p.block_rows,
++        BLOCK_N=p.block_n,
++        UNION_STRIDE=union_width,
++        NUM_DV=p.num_dv,
++        num_warps=p.num_warps,
++        num_stages=p.num_stages,
++    )
++    if p.fallback_pct:
++        block_n = 16  # the qsa86 prefill config: (16, 1 split, 4 warps)
++        width = qsa_selection_width(indices.shape[1], compress_ratio)
++        _qsamr_fallback_kernel[(num_rows, k_cache.shape[2])](
++            counts,
++            q,
++            k_cache,
++            v_cache,
++            indices,
++            positions,
++            block_table,
++            token_to_req,
++            out,
++            softmax_scale,
++            output_scale,
++            output_gate_view,
++            q.stride(0),
++            q.stride(1),
++            k_cache.stride(0),
++            k_cache.stride(1),
++            k_cache.stride(2),
++            v_cache.stride(0),
++            v_cache.stride(1),
++            v_cache.stride(2),
++            indices.stride(0),
++            block_table.stride(0),
++            out.stride(0),
++            out.stride(1),
++            output_gate_view.stride(0),
++            output_gate_view.stride(1),
++            num_rows,
++            k_cache.shape[0],
++            block_table.shape[0],
++            ROWS=p.block_rows,
++            TOPK=width,
++            BLOCK_TOPK=indices.shape[1],
++            COMPRESS_RATIO=compress_ratio,
++            PAGE_SIZE=k_cache.shape[1],
++            PAGE_TABLE_WIDTH=block_table.shape[1],
++            GROUP_SIZE=q.shape[1] // k_cache.shape[2],
++            HEAD_DIM=q.shape[2],
++            NUM_QUERY_HEADS=q.shape[1],
++            NUM_TILES=triton.cdiv(width, block_n),
++            BLOCK_M=triton.next_power_of_2(q.shape[1] // k_cache.shape[2]),
++            BLOCK_N=block_n,
++            num_warps=4,
++            num_stages=2,
++        )
++    return out
++
++
+ def qsa_sparse_paged_attention(
+     q: torch.Tensor,
+     k_cache: torch.Tensor,
+@@ -881,6 +1663,30 @@
+             output_scale,
+             compress_ratio,
+         )
++    if _use_qsamr(
++        q,
++        k_cache,
++        block_table,
++        use_prefill_config,
++        is_fp8,
++        valid_counts,
++        compress_ratio,
++    ):
++        assert positions is not None
++        return _qsa_sparse_paged_multirow(
++            q,
++            k_cache,
++            v_cache,
++            indices,
++            block_table,
++            token_to_req,
++            out,
++            output_gate_view,
++            softmax_scale,
++            output_scale,
++            positions,
++            compress_ratio,
++        )
+     return _qsa_sparse_paged_splitk(
+         q,
+         k_cache,
+@@ -1203,9 +2009,190 @@
+                 grid=(num_rows, num_query_heads),
+             )
+         warmed.append((block_n, num_splits, warps))
++    if not physical_indices and not is_fp8:
++        warmed.extend(
++            _warmup_qsamr(
++                key_cache,
++                value_cache,
++                block_table,
++                num_query_heads=num_query_heads,
++                block_topk=block_topk,
++                compress_ratio=compress_ratio,
++            )
++        )
+     return tuple(warmed)
+ 
+ 
++def _warmup_qsamr(
++    key_cache: torch.Tensor,
++    value_cache: torch.Tensor,
++    block_table: torch.Tensor,
++    *,
++    num_query_heads: int,
++    block_topk: int,
++    compress_ratio: int,
++) -> list[tuple[int | str, ...]]:
++    """Compile the multi-row prefill kernels when QWEN4_QSAMR=1 would use them."""
++    head_dim = key_cache.shape[-1]
++    num_rows = 4096
++    meta_q = torch.empty(
++        (num_rows, num_query_heads, head_dim), dtype=torch.bfloat16, device="meta"
++    )
++    if not _use_qsamr(
++        meta_q, key_cache, block_table, True, False, None, compress_ratio
++    ):
++        return []
++    p = _qsamr_params()
++    num_kv_heads = key_cache.shape[2]
++    num_blocks = triton.cdiv(num_rows, p.block_rows)
++    union_width = _qsamr_union_width(p.block_rows, block_topk)
++    i32 = torch.int32
++    meta_ptr = TritonWarmupTensor(i32, shape=(num_blocks, union_width))
++    row_ptr = TritonWarmupTensor(i32, shape=(num_blocks, union_width))
++    count_ptr = TritonWarmupTensor(i32, shape=(num_blocks,))
++    positions_ptr = TritonWarmupTensor(torch.int64, shape=(num_rows,))
++    token_to_req_ptr = TritonWarmupTensor(i32, shape=(num_rows,))
++    block_table_ptr = TritonWarmupTensor(
++        block_table.dtype,
++        shape=tuple(block_table.shape),
++        strides=tuple(block_table.stride()),
++    )
++    _qsamr_union_kernel.warmup(
++        TritonWarmupTensor(i32, shape=(num_rows, block_topk)),
++        positions_ptr,
++        token_to_req_ptr,
++        block_table_ptr,
++        meta_ptr,
++        row_ptr,
++        count_ptr,
++        block_topk,
++        block_table.stride(0),
++        num_rows,
++        16,
++        key_cache.shape[0],
++        BLOCK_TOPK=block_topk,
++        TOPK_PAD=triton.next_power_of_2(block_topk),
++        COMPRESS_RATIO=compress_ratio,
++        PAGE_SIZE=key_cache.shape[1],
++        PAGE_TABLE_WIDTH=block_table.shape[1],
++        ROWS=p.block_rows,
++        UNION_STRIDE=union_width,
++        LOG2_ROWS=p.block_rows.bit_length() - 1,
++        FALLBACK_PCT=p.fallback_pct,
++        num_warps=16 if p.block_rows >= 16 else 8,
++        num_stages=1,
++        grid=(num_blocks,),
++    )
++    row_stride = num_query_heads * head_dim
++    rows_view = TritonWarmupTensor(
++        torch.bfloat16, shape=(num_rows, num_query_heads, head_dim)
++    )
++    _qsamr_attention_kernel.warmup(
++        rows_view,
++        TritonWarmupTensor(
++            key_cache.dtype,
++            shape=tuple(key_cache.shape),
++            strides=tuple(key_cache.stride()),
++        ),
++        TritonWarmupTensor(
++            value_cache.dtype,
++            shape=tuple(value_cache.shape),
++            strides=tuple(value_cache.stride()),
++        ),
++        positions_ptr,
++        token_to_req_ptr,
++        meta_ptr,
++        row_ptr,
++        count_ptr,
++        rows_view,
++        1.0,
++        1.0,
++        rows_view,
++        row_stride,
++        head_dim,
++        key_cache.stride(0),
++        key_cache.stride(1),
++        key_cache.stride(2),
++        value_cache.stride(0),
++        value_cache.stride(1),
++        value_cache.stride(2),
++        row_stride,
++        head_dim,
++        row_stride,
++        head_dim,
++        num_rows,
++        16,
++        COMPRESS_RATIO=compress_ratio,
++        PAGE_SIZE=key_cache.shape[1],
++        GROUP_SIZE=num_query_heads // num_kv_heads,
++        HEAD_DIM=head_dim,
++        ROWS=p.block_rows,
++        BLOCK_N=p.block_n,
++        UNION_STRIDE=union_width,
++        NUM_DV=p.num_dv,
++        num_warps=p.num_warps,
++        num_stages=p.num_stages,
++        grid=(num_blocks, num_kv_heads),
++    )
++    if p.fallback_pct:
++        width = qsa_selection_width(block_topk, compress_ratio)
++        _qsamr_fallback_kernel.warmup(
++            count_ptr,
++            rows_view,
++            TritonWarmupTensor(
++                key_cache.dtype,
++                shape=tuple(key_cache.shape),
++                strides=tuple(key_cache.stride()),
++            ),
++            TritonWarmupTensor(
++                value_cache.dtype,
++                shape=tuple(value_cache.shape),
++                strides=tuple(value_cache.stride()),
++            ),
++            TritonWarmupTensor(i32, shape=(num_rows, block_topk)),
++            positions_ptr,
++            block_table_ptr,
++            token_to_req_ptr,
++            rows_view,
++            1.0,
++            1.0,
++            rows_view,
++            row_stride,
++            head_dim,
++            key_cache.stride(0),
++            key_cache.stride(1),
++            key_cache.stride(2),
++            value_cache.stride(0),
++            value_cache.stride(1),
++            value_cache.stride(2),
++            block_topk,
++            block_table.stride(0),
++            row_stride,
++            head_dim,
++            row_stride,
++            head_dim,
++            num_rows,
++            key_cache.shape[0],
++            16,
++            ROWS=p.block_rows,
++            TOPK=width,
++            BLOCK_TOPK=block_topk,
++            COMPRESS_RATIO=compress_ratio,
++            PAGE_SIZE=key_cache.shape[1],
++            PAGE_TABLE_WIDTH=block_table.shape[1],
++            GROUP_SIZE=num_query_heads // num_kv_heads,
++            HEAD_DIM=head_dim,
++            NUM_QUERY_HEADS=num_query_heads,
++            NUM_TILES=triton.cdiv(width, 16),
++            BLOCK_M=triton.next_power_of_2(num_query_heads // num_kv_heads),
++            BLOCK_N=16,
++            num_warps=4,
++            num_stages=2,
++            grid=(num_rows, num_kv_heads),
++        )
++    return [("qsamr", p.block_rows, p.block_n, p.num_warps, p.fallback_pct)]
++
++
+ def qsa_store_cache_rows(
+     cache: torch.Tensor,
+     slot_mapping: torch.Tensor,

@@ -1,0 +1,12 @@
+               synth@dense rows=  600  max|err| qsa86 1.074e-02 mr 1.074e-02   rms qsa86 2.176e-04 mr 2.189e-04   (ref rms 8.500e-02)
+               synth@dense rows= 4096  max|err| qsa86 9.798e-03 mr 9.798e-03   rms qsa86 9.980e-05 mr 1.004e-04   (ref rms 3.813e-02)
+               synth@16384 rows=  600  max|err| qsa86 6.899e-04 mr 6.899e-04   rms qsa86 5.521e-05 mr 5.525e-05   (ref rms 1.979e-02)
+               synth@16384 rows= 4096  max|err| qsa86 7.655e-04 mr 7.655e-04   rms qsa86 5.521e-05 mr 5.525e-05   (ref rms 1.977e-02)
+               synth@65536 rows=  600  max|err| qsa86 9.193e-04 mr 9.193e-04   rms qsa86 5.517e-05 mr 5.523e-05   (ref rms 1.974e-02)
+               synth@65536 rows= 4096  max|err| qsa86 9.129e-04 mr 9.129e-04   rms qsa86 5.509e-05 mr 5.511e-05   (ref rms 1.970e-02)
+                random@64K rows= 4096  max|err| qsa86 8.781e-04 mr 8.781e-04   rms qsa86 5.512e-05 mr 5.512e-05   (ref rms 1.971e-02)
+     synth@64K q*4 (peaky) rows= 4096  max|err| qsa86 1.446e-02 mr 1.446e-02   rms qsa86 6.303e-04 mr 6.304e-04   (ref rms 2.628e-01)
+          3 requests @~20K rows= 3000  max|err| qsa86 8.899e-04 mr 8.899e-04   rms qsa86 5.505e-05 mr 5.508e-05   (ref rms 1.969e-02)
+          5 requests dense rows= 1500  max|err| qsa86 9.757e-04 mr 9.757e-04   rms qsa86 6.918e-05 mr 6.929e-05   (ref rms 2.489e-02)
+determinism: 5x repeat bitwise equal; id-order invariant: mr True, qsa86 False; all-fallback == qsa86 bitwise; sha256(mr 4096@65536) = eaf6fc97dfd85294
+ALL OK
