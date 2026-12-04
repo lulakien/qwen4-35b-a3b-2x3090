@@ -1,0 +1,82 @@
+# Bench summary: general_nospec
+
+Generated: 2026-12-04T16:31:35+03:00
+
+Aggregate tok/s (c4 batch wall) and single-stream decode tok/s use different denominators; do not compare them directly.
+
+| metric | value |
+|---|---|
+| `meta.model` | qwen4-35b-a3b-w4a16 |
+| `meta.base` | http://127.0.0.1:8020 |
+| `meta.timestamp` | 2026-12-04T16:31:32+03:00 |
+| `agent.short.cold_ttft_s` | 0.2219 |
+| `agent.short.warm_ttft_s` | 0.0575 |
+| `agent.short.cold_prefill_tok_s` | 9,382.4 |
+| `agent.short.warm_prefill_tok_s` | 3,724.0 |
+| `agent.short.cold_decode_tok_s` | 170.1 |
+| `agent.short.warm_decode_tok_s` | 170.2 |
+| `agent.short.warm_prefix_hits` | 2176 |
+| `agent.short.warm_uncached_tokens` | 214 |
+| `agent.short.warm_accept_len` | — |
+| `agent.short.warm_inter_chunk_p50_ms` | 5.869 |
+| `agent.short.prompt_tokens` | 2082 |
+| `agent.16k.cold_ttft_s` | 1.593 |
+| `agent.16k.warm_ttft_s` | 0.0680 |
+| `agent.16k.cold_prefill_tok_s` | 10,287.8 |
+| `agent.16k.warm_prefill_tok_s` | 5,544.6 |
+| `agent.16k.cold_decode_tok_s` | 169.0 |
+| `agent.16k.warm_decode_tok_s` | 169.2 |
+| `agent.16k.warm_prefix_hits` | 16320 |
+| `agent.16k.warm_uncached_tokens` | 374 |
+| `agent.16k.warm_accept_len` | — |
+| `agent.16k.warm_inter_chunk_p50_ms` | 5.902 |
+| `agent.16k.prompt_tokens` | 16385 |
+| `decode.prose_c1_greedy.decode_tok_s` | 173.8 |
+| `decode.prose_c1_greedy.ttft_s` | 0.0526 |
+| `decode.prose_c1_greedy.accept_len` | — |
+| `decode.prose_c1_greedy.forced_ok` | yes |
+| `decode.prose_c4_greedy.decode_tok_s` | 139.8 |
+| `decode.prose_c4_greedy.aggregate_tok_s` | 539.1 |
+| `decode.prose_c4_greedy.ttft_s` | 0.1385 |
+| `decode.prose_c4_greedy.accept_len` | — |
+| `decode.prose_c4_greedy.forced_ok` | yes |
+| `decode.prose_c1_sampled.decode_tok_s` | 168.0 |
+| `decode.prose_c1_sampled.ttft_s` | 0.0567 |
+| `decode.prose_c1_sampled.accept_len` | — |
+| `decode.prose_c1_sampled.forced_ok` | yes |
+| `decode.prose_c4_sampled.decode_tok_s` | 135.6 |
+| `decode.prose_c4_sampled.aggregate_tok_s` | 524.1 |
+| `decode.prose_c4_sampled.ttft_s` | 0.1338 |
+| `decode.prose_c4_sampled.accept_len` | — |
+| `decode.prose_c4_sampled.forced_ok` | yes |
+| `decode.code_c1_greedy.decode_tok_s` | 172.7 |
+| `decode.code_c1_greedy.ttft_s` | 0.0533 |
+| `decode.code_c1_greedy.accept_len` | — |
+| `decode.code_c1_greedy.forced_ok` | yes |
+| `decode.code_c4_greedy.decode_tok_s` | 139.5 |
+| `decode.code_c4_greedy.aggregate_tok_s` | 538.4 |
+| `decode.code_c4_greedy.ttft_s` | 0.1353 |
+| `decode.code_c4_greedy.accept_len` | — |
+| `decode.code_c4_greedy.forced_ok` | yes |
+| `decode.code_c1_sampled.decode_tok_s` | 168.3 |
+| `decode.code_c1_sampled.ttft_s` | 0.0524 |
+| `decode.code_c1_sampled.accept_len` | — |
+| `decode.code_c1_sampled.forced_ok` | yes |
+| `decode.code_c4_sampled.decode_tok_s` | 135.2 |
+| `decode.code_c4_sampled.aggregate_tok_s` | 522.2 |
+| `decode.code_c4_sampled.ttft_s` | 0.1369 |
+| `decode.code_c4_sampled.accept_len` | — |
+| `decode.code_c4_sampled.forced_ok` | yes |
+| `toolcall.ok` | yes |
+| `toolcall.weather.ok` | yes |
+| `toolcall.shell.ok` | yes |
+| `toolcall.weather_think.ok` | yes |
+| `nll.mean_nll` | 0.9749 |
+| `nll.ppl` | 2.651 |
+| `nll.tokens` | 885 |
+| `nll.prose.nll` | 1.467 |
+| `nll.code.nll` | 0.2344 |
+| `nll.math.nll` | 0.5152 |
+| `nll.news.nll` | 2.072 |
+| `nll.json.nll` | 0.8112 |
+| `nll.spanish.nll` | 2.212 |
