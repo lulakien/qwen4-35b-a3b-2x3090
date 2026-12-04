@@ -14,6 +14,8 @@ No pip deps; every number is client-side against `/v1/*`, `/tokenize`, `/metrics
 | `greedy_ref.py` | 8 fixed prompts, greedy token strings + logprobs; `record` / `compare` for config A/B |
 | `nll.py` | teacher-forced NLL/PPL on the reference recipe's 6 texts (published 0.979) |
 | `telemetry.py` | 1 Hz GPU power/clocks/util/VRAM/temp + host RAM CSV; stops on SIGTERM |
+| `concurrency.py` | 1/2/4/8 concurrent streams (aggregate + per-stream) and a second agent joining with a cold long prompt (first agent's stall, newcomer TTFT) |
+| `logprob_ref.py` | teacher-forced per-token logprobs on fixed texts (~4.2K tokens); `record` / `compare` for numerics A/B against an A/A noise floor |
 | `summarize.py` | one-row-per-metric markdown; `compare` two result dirs |
 | `run_suite.sh` | telemetry + all of the above + `summary.md` into `results/LABEL/` |
 

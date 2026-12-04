@@ -18,9 +18,9 @@ import triton.language as tl
 
 
 @triton.jit
-def _skinny_kernel(x_ptr, w_ptr, o_ptr, p_ptr, c_ptr, M, N, K, sxm, swn, som,
+def _skinny_kernel(x_ptr, w_ptr, s_ptr, o_ptr, p_ptr, c_ptr, M, N, K, sxm, swn, som,
                    BM: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, SPLIT_K: tl.constexpr,
-                   EVEN_K: tl.constexpr, FUSED: tl.constexpr):
+                   EVEN_K: tl.constexpr, FUSED: tl.constexpr, W8: tl.constexpr):
     pid_n = tl.program_id(0)
     pid_k = tl.program_id(1)
     rm = tl.arange(0, BM)
@@ -43,10 +43,16 @@ def _skinny_kernel(x_ptr, w_ptr, o_ptr, p_ptr, c_ptr, M, N, K, sxm, swn, som,
             x = tl.load(x_ptr + rm[:, None] * sxm + kk[None, :], mask=m_mask & km, other=0.0)
             w = tl.load(w_ptr + rn[:, None] * swn + kk[None, :], mask=n_mask & km, other=0.0,
                         eviction_policy="evict_first")
+        if W8:  # int8 weights, per-output-channel fp32 scale applied once to the final fp32 sum
+            w = w.to(tl.bfloat16)  # |q| <= 127 is exact in bf16
         acc = tl.dot(x, tl.trans(w), acc)
     omask = m_mask & (rn[None, :] < N)
+    if W8:
+        sc = tl.load(s_ptr + rn, mask=rn < N, other=0.0)[None, :]
+    else:
+        sc = 1.0
     if SPLIT_K == 1:
-        tl.store(o_ptr + rm[:, None] * som + rn[None, :], acc.to(o_ptr.dtype.element_ty), mask=omask)
+        tl.store(o_ptr + rm[:, None] * som + rn[None, :], (acc * sc).to(o_ptr.dtype.element_ty), mask=omask)
     else:
         tl.store(p_ptr + (pid_k * M + rm[:, None]) * N + rn[None, :], acc, mask=omask)
         if FUSED:
@@ -57,17 +63,21 @@ def _skinny_kernel(x_ptr, w_ptr, o_ptr, p_ptr, c_ptr, M, N, K, sxm, swn, som,
                 for s in tl.static_range(SPLIT_K):
                     tot += tl.load(p_ptr + (s * M + rm[:, None]) * N + rn[None, :], mask=omask, other=0.0,
                                    cache_modifier=".cg")
-                tl.store(o_ptr + rm[:, None] * som + rn[None, :], tot.to(o_ptr.dtype.element_ty), mask=omask)
+                tl.store(o_ptr + rm[:, None] * som + rn[None, :], (tot * sc).to(o_ptr.dtype.element_ty),
+                         mask=omask)
                 tl.atomic_xchg(c_ptr + pid_n, 0, sem="relaxed", scope="gpu")
 
 
 @triton.jit
-def _reduce_kernel(p_ptr, o_ptr, M, N, som, SPLIT_K: tl.constexpr, BLOCK: tl.constexpr):
+def _reduce_kernel(p_ptr, s_ptr, o_ptr, M, N, som, SPLIT_K: tl.constexpr, BLOCK: tl.constexpr,
+                   W8: tl.constexpr):
     idx = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = idx < M * N
     acc = tl.zeros((BLOCK,), dtype=tl.float32)
     for s in tl.static_range(SPLIT_K):
         acc += tl.load(p_ptr + s * M * N + idx, mask=mask, other=0.0)
+    if W8:
+        acc = acc * tl.load(s_ptr + idx % N, mask=mask, other=0.0)
     tl.store(o_ptr + (idx // N) * som + idx % N, acc.to(o_ptr.dtype.element_ty), mask=mask)
 
 
@@ -86,41 +96,49 @@ def _counters(device: torch.device) -> torch.Tensor:
     return cnt
 
 
-def skinny_gemm(x: torch.Tensor, w: torch.Tensor, cfg, fused: bool = True) -> torch.Tensor:
-    """cfg = (BN, BK, SPLIT_K, num_warps, num_stages); fused=False uses a separate reduction kernel."""
+def skinny_gemm(x: torch.Tensor, w: torch.Tensor, cfg, fused: bool = True,
+                scale: torch.Tensor | None = None) -> torch.Tensor:
+    """cfg = (BN, BK, SPLIT_K, num_warps, num_stages); fused=False uses a separate reduction kernel.
+    With `scale` (fp32 [N]), `w` is int8 [N, K] and out = (x @ w^T) * scale."""
     bn, bk, sk, nw, ns = cfg
     m, k = x.shape
     n = w.shape[0]
+    w8 = scale is not None
     out = torch.empty((m, n), dtype=x.dtype, device=x.device)
     part = torch.empty((sk, m, n), dtype=torch.float32, device=x.device) if sk > 1 else out
     fused = fused and sk > 1 and triton.cdiv(n, bn) <= _MAX_TILES
     cnt = _counters(x.device) if fused else out
     grid = (triton.cdiv(n, bn), sk)
-    _skinny_kernel[grid](x, w, out, part, cnt if fused else out, m, n, k, x.stride(0), w.stride(0), out.stride(0),
-                         BM=16, BN=bn, BK=bk, SPLIT_K=sk, EVEN_K=(k % (sk * bk) == 0), FUSED=fused and sk > 1,
-                         num_warps=nw, num_stages=ns)
+    _skinny_kernel[grid](x, w, scale if w8 else out, out, part, cnt, m, n, k, x.stride(0), w.stride(0),
+                         out.stride(0), BM=16, BN=bn, BK=bk, SPLIT_K=sk, EVEN_K=(k % (sk * bk) == 0),
+                         FUSED=fused, W8=w8, num_warps=nw, num_stages=ns)
     if sk > 1 and not fused:
         blk = 1024
-        _reduce_kernel[(triton.cdiv(m * n, blk),)](part, out, m, n, out.stride(0), SPLIT_K=sk, BLOCK=blk,
-                                                    num_warps=4)
+        _reduce_kernel[(triton.cdiv(m * n, blk),)](part, scale if w8 else out, out, m, n, out.stride(0),
+                                                    SPLIT_K=sk, BLOCK=blk, W8=w8, num_warps=4)
     return out
 
 
+def _load_plans(path):
+    plans = {}
+    if os.path.exists(path):
+        for key, per_m in json.load(open(path)).items():
+            n, k = map(int, key.split("x"))
+            # null = cuBLAS (or, for W8, the fallback kernel) was at least as fast at this token count
+            plans[(n, k)] = {int(m): (tuple(c) if c else None) for m, c in per_m.items()}
+    return plans
+
+
 # ---- plan table: {(N, K): {M: cfg}} ------------------------------------------------------------------------
-_PLAN_FILE = os.environ.get("SKINNY86_PLANS", os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                                           "plans_sm86.json"))
-PLANS: dict = {}
-if os.path.exists(_PLAN_FILE):
-    for key, per_m in json.load(open(_PLAN_FILE)).items():
-        n, k = map(int, key.split("x"))
-        # null = cuBLAS was at least as fast at this token count
-        PLANS[(n, k)] = {int(m): (tuple(c) if c else None) for m, c in per_m.items()}
+_DIR = os.path.dirname(os.path.abspath(__file__))
+PLANS: dict = _load_plans(os.environ.get("SKINNY86_PLANS", os.path.join(_DIR, "plans_sm86.json")))
+PLANS_W8: dict = _load_plans(os.environ.get("SKINNY86_PLANS_W8", os.path.join(_DIR, "plans_w8_sm86.json")))
 
 
-def plan_for(n: int, k: int, m: int):
+def plan_for(n: int, k: int, m: int, plans: dict | None = None):
     """Config tuned for the smallest token count >= m (BM is fixed at 16, so any tuned config is valid
     for every m <= 16; rounding up keeps split-K/BN choices sized for at least this many rows)."""
-    p = PLANS.get((n, k))
+    p = (PLANS if plans is None else plans).get((n, k))
     if p is None:
         return None
     for tm in sorted(p):

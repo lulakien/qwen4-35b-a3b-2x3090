@@ -7,23 +7,24 @@ Inkling containers and ports (8010-8013) were not touched. The Qwen server is th
 
 | | stock baseline (MTP=1) | **`launch/general.sh`** | **`launch/agent.sh`** |
 |---|---|---|---|
-| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **222 / 277** (+23% / +36%) | 202 / **410** (+12% / +102%) |
-| decode, 1 stream, prose / code (sampled) | 178 / 201 | 217 / 274 | 194 / 399 |
-| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 588 / **798** | 460 / **936** |
-| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 261 / 260 / 236 / 218 | 249 / **330 / 293** / 217 |
-| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.81 / 7.46 / 15.6 / 33.0 | **1.73 / 7.14 / 14.8 / 31.3** |
-| cold prefill at 64K (tok/s) | 7,278 | 8,808 | 9,212 |
-| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.072 / 0.113 | 0.089 / 0.073 |
+| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **256 / 318** (+42% / +57%) | 222 / **488** (+23% / +140%) |
+| decode, 1 stream, prose / code (sampled) | 178 / 201 | 246 / 312 | 221 / 479 |
+| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 654 / 850 | 468 / **968** |
+| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 300 / 285 / 286 / 290 | 265 / **421 / 490 / 408** |
+| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.82 / 7.50 / 15.6 / 33.2 | **1.74 / 7.17 / 14.9 / 31.4** |
+| cold prefill at 64K (tok/s) | 7,278 | 8,767 | 9,173 |
+| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.071 / 0.117 | 0.090 / 0.076 |
 | needles 16K/64K/128K/250K (3 codes each) | 1/3*, 3/3, 3/3, 3/3 | 3/3 all | 3/3 all |
-| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.987 | 0.981 |
+| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.981 | 0.989 |
 | tool-call stream/non-stream parity | pass** | pass | pass |
-| KV pool (tokens) at 262K max-model-len | 651,295 | 505,277 | 460,166 |
+| KV pool (tokens) at 262K max-model-len | 651,295 | 586,322 | 542,204 |
 
 \* harness bug: the answer budget (64 tokens) cut the answer short. Fixed to 256; 3/3 at every length since.
 \** passed once the harness tolerated engine nondeterminism (see Correctness).
 
-- **general** = MTP k=2 + int8 draft head + skinny GEMM + host/copy-engine all-reduce + QSA tuning + 8192-token prefill chunks. Best for mixed chat, prose and tool use.
-- **agent** = the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. Twice the stock speed on code. Prose is ~10% slower than general, and 4-stream prose is about 22% slower.
+- **general**: MTP k=2, int8 draft head, int8 dense projections (`w8dense`), skinny GEMMs, host/copy-engine all-reduce, QSA tuning, 8192-token prefill chunks. Best for mixed chat, prose and tool use.
+- **agent**: the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. 2.4× the stock speed on code; prose ~13% slower than general; 4-stream prose ~28% slower.
+- `w8dense` is the only overlay that changes model numerics beyond kernel summation order. Against the BF16-dense server, mean |Δlogprob| is 0.030 vs a 0.026 A/A floor, top-1 agreement 98.2% vs 98.6%, and NLL is identical (section 7). Leave it out of `OVERLAYS` for BF16-exact dense weights; the previous BF16-dense profile numbers are `results/final_*`.
 - **long1m** (`launch/long1m.sh`) = the general overlays with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool is 1.16M tokens. Results:
   - 1.04M-token needle: 3/3, cold TTFT 174 s;
   - warm agent turn at 1M: 0.45 s (996,608 cached tokens);
@@ -126,6 +127,7 @@ The lm_head (508 MB/rank) runs on every target pass and on every draft pass.
 | `patches/qsa86` | sm_86 QSA tiles (BLOCK_N 16, 4 warps) for prefill and 5-24-row decode; outputs within 1 bf16 ulp | QSA prefill kernel 1.2-1.37×; with ceAR, +5-7% prefill |
 | `patches/hostar_ce` | hostar plus a copy-engine all-reduce for prefill-size tensors (D2H/H2D pieces with stream write/wait-value semaphores), bit-exact vs NCCL | 4.5 MB AR 626→554 µs, 32 MB 4.20→3.46 ms |
 | `SPEC=dflash2` (agent) | RadixArk DFlash2 drafter + tonyd2wild's 2-file tap patch (`patches/dflash2`) | code 277→410 (acceptance length 4.3-4.8 of 8); prose -9%; 4-stream prose -22% |
+| `patches/w8dense` (with skinny86) | int8 per-output-channel weights for the GDN, QSA, HC, shared-expert and MTP-fc projections, quantized at load (frees ~1.3 GB/GPU). Decode uses a tuned int8 variant of the skinny kernel (`plans_w8_sm86.json`; 1.1-1.45× faster than the generic W8 kernel, up to 1.76× faster than the BF16 skinny GEMM). Prefill dequantizes and uses cuBLAS | general prose/code 222→256 / 277→318; agent 202→222 / 410→488; KV pool +80K tokens; prefill unchanged |
 
 MTP sweep (`results/mtp_acceptance.md`): extra draft positions cost about 1.3-1.4 ms per step, while acceptance per position falls to 0.66 / 0.27 / 0.08 (prose) and 0.89 / 0.61 / 0.23 (code).
 
@@ -153,16 +155,26 @@ The engine is not bit-deterministic at temperature 0, even stock vs stock on the
 
 Each change was therefore judged against this A/A band, not by exact match:
 
-| check | general | agent | stock A/A |
-|---|---|---|---|
-| NLL | 0.987 | 0.981 | 0.984-0.988 |
-| greedy exact match | 18.6% | 22.7% | 21.7% |
-| greedy mean \|Δlogprob\| | 0.218 | 0.207 | 0.197 |
+| check | general (BF16 dense) | agent (BF16 dense) | general + w8dense | agent + w8dense | stock A/A |
+|---|---|---|---|---|---|
+| NLL | 0.987 | 0.981 | 0.981 | 0.989 | 0.984-0.988 |
+| greedy exact match | 18.6% | 22.7% | 18.7% | 16.7% | 21.7% |
+| greedy mean \|Δlogprob\| | 0.218 | 0.207 | 0.224 | 0.219 | 0.197 |
+
+Per-token teacher-forced comparison (`bench/logprob_ref.py`; 4,212 tokens of prose, code, math, news, JSON, Spanish and repo code; `results/general_w8all/logprob_vs_bf16.json`):
+
+| | BF16 dense vs itself (A/A) | w8dense vs BF16 dense |
+|---|---|---|
+| mean \|Δlogprob\| | 0.026 | 0.030 |
+| p99 \|Δlogprob\| | 0.42 | 0.46 |
+| top-1 agreement | 98.6% | 98.2% |
+| NLL | 0.4519 vs 0.4538 | 0.4519 vs 0.4521 |
 
 - Collectives are bit-exact vs NCCL (standalone tests).
 - skinny86 changes only the fp32 summation order; qsa86 changes outputs by ≤1 bf16 ulp; draftw8 cannot change the output distribution.
+- w8dense rounds the dense projection weights to int8 per output channel. The effect sits just above the A/A floor and leaves NLL unchanged.
 - Tool-call streaming parity passes; it re-runs both modes until A/A nondeterminism is ruled out.
-- Needles at 16K/64K/128K/250K pass 3/3 on both profiles.
+- Needles at 16K/64K/128K/250K pass 3/3 on every profile, with and without w8dense.
 
 `VLLM_BATCH_INVARIANT=1` (bitwise reproducibility, per the vLLM blog) was not tried on sm_86. It is the next step if exact A/B comparisons are needed.
 
@@ -214,8 +226,8 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 cd ~/ai/qwen4-35b-3090
 launch/general.sh            # or launch/agent.sh / launch/long1m.sh; stock: launch/serve.sh; stop: launch/stop.sh
 docker logs -f qwen4-w4a16   # ready in ~60-90 s ("OpenAI server is ready")
-scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,draftw8,qsa86"
-python3 scripts/table.py mtp1_bf16kv_ram final_general final_agent mylabel
+scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,draftw8,qsa86,w8dense"
+python3 scripts/table.py mtp1_bf16kv_ram final2_general final2_agent mylabel
 ```
 
 Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are in `patches/*/stock.diff`. Standalone tests: `patches/hostar/test_hostar.py`, `patches/hostar_ce/test_ce.py`, `patches/qsa86/test_qsa86.py`, `patches/skinny86/tune_skinny86.py`.
@@ -224,6 +236,6 @@ Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are 
 
 1. **Prefill compute/communication overlap.** All-reduce is still about 30% of cold prefill. It needs Qwen4 PLE/QSA support for vLLM's dual-batch overlap (rejected today), or a model-level split of each chunk into two micro-batches so one's all-reduce overlaps the other's GEMMs. Expected 15-25% on cold TTFT, which also shortens multi-agent stalls.
 2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
-3. **Remaining decode GEMMs and Marlin MoE**: an int8 W8A16 option for GDN/HC projections (Inkling saw +3-8%). This is a numerics change and needs the NLL gate.
+3. **Marlin MoE and the remaining decode overhead**: Marlin MoE (~1.3 ms/step) and the hostar all-reduces (~1 ms/step) now dominate decode. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
 4. Try `VLLM_BATCH_INVARIANT=1` on sm_86 for exact A/B comparisons.
 5. Calibrated quantization (GPTQ/AutoRound on the experts) instead of RTN, once transformers supports qwen4 calibration; current NLL already matches Qwen's FP8 within noise.

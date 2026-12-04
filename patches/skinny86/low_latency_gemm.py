@@ -525,6 +525,73 @@ direct_register_custom_op(
 )
 
 
+# sm86 patch (opt-in, QWEN4_W8="gdn,qsa,hc,shared,mtpfc" with QWEN4_SKINNY86=1): int8 per-output-channel
+# weights (W8A16, scale = amax/127) for the listed dense projection families. Quantized once in
+# process_weights_after_loading (before torch.compile and graph capture); the bf16 weight is replaced, so
+# it also frees VRAM. Decode / verify token counts (M <= 64) run a Triton W8A16 skinny GEMM (fp32 accumulate);
+# prefill dequantizes to bf16 and uses cuBLAS. This changes numerics (weight rounding): gate with NLL/needles.
+_W8_SET = (
+    {c.strip() for c in __import__("os").environ.get("QWEN4_W8", "").split(",") if c.strip()}
+    if _SKINNY86 is not None
+    else set()
+)
+_W8 = None
+if _W8_SET:
+    import w8_gemm as _W8  # noqa: E402  (same /skinny86 dir)
+
+
+def _w8_category(name: str) -> str | None:
+    if "conv1d" in name:  # GDN short-conv weights are read directly by the conv kernels, never via apply()
+        return None
+    if ".linear_attn." in name:
+        return "gdn"
+    if ".self_attn." in name:
+        return "qsa"
+    if "hyper_connection" in name:
+        return "hc"
+    if ".shared_expert." in name:
+        return "shared"
+    if name.endswith("fc_embedding") or name.endswith("fc_hidden"):
+        return "mtpfc"
+    return None
+
+
+def _qwen4_w8_gemm(x: torch.Tensor, q: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+    x2 = x.reshape(-1, x.shape[-1])
+    m = x2.shape[0]
+    cfg = _SKINNY86.plan_for(q.shape[0], q.shape[1], m, _SKINNY86.PLANS_W8) if m <= 16 else None
+    if cfg is not None:
+        out = _SKINNY86.skinny_gemm(x2.contiguous(), q, cfg, scale=s)
+    elif m <= _W8.MAX_M:
+        out = _W8.w8_gemm(x2.contiguous(), q, s)
+    else:
+        out = torch.nn.functional.linear(x2, _W8.dequant(q, s))
+    return out.reshape(*x.shape[:-1], q.shape[0])
+
+
+def _qwen4_w8_gemm_fake(x: torch.Tensor, q: torch.Tensor, s: torch.Tensor) -> torch.Tensor:
+    return x.new_empty((*x.shape[:-1], q.shape[0]))
+
+
+direct_register_custom_op(
+    op_name="qwen4_w8_gemm",
+    op_func=_qwen4_w8_gemm,
+    fake_impl=_qwen4_w8_gemm_fake,
+)
+
+
+class Qwen4ExpW8LinearMethod(UnquantizedLinearMethod):
+    def process_weights_after_loading(self, layer: nn.Module) -> None:
+        super().process_weights_after_loading(layer)
+        q, s = _W8.quantize(layer.weight.data)
+        layer.weight = torch.nn.Parameter(q, requires_grad=False)
+        layer.w8_scale = torch.nn.Parameter(s, requires_grad=False)
+
+    def apply(self, layer: nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
+        out = torch.ops.vllm.qwen4_w8_gemm(x, layer.weight, layer.w8_scale)
+        return out if bias is None else out + bias
+
+
 def enable_qwen4_exp_low_latency_gemm(
     module: nn.Module,
     dtype: torch.dtype,
@@ -532,10 +599,19 @@ def enable_qwen4_exp_low_latency_gemm(
     if _SKINNY86 is not None:
         if dtype != torch.bfloat16:
             return
-        n_set = 0
-        for child in module.modules():
+        n_set, n_w8 = 0, 0
+        for name, child in module.named_modules():
             weight = getattr(child, "weight", None)
             if weight is None or weight.dim() != 2 or weight.dtype != torch.bfloat16:
+                continue
+            if (
+                _W8_SET
+                and isinstance(child, LinearBase)
+                and type(child.quant_method) is UnquantizedLinearMethod
+                and _w8_category(name) in _W8_SET
+            ):
+                child.quant_method = Qwen4ExpW8LinearMethod()
+                n_w8 += 1
                 continue
             if (weight.shape[0], weight.shape[1]) not in _SKINNY86.PLANS:
                 continue
@@ -549,7 +625,8 @@ def enable_qwen4_exp_low_latency_gemm(
         import logging
 
         logging.getLogger(__name__).warning(
-            "sm86 skinny GEMM enabled on %d modules of %s", n_set, type(module).__name__
+            "sm86 skinny GEMM enabled on %d modules, W8A16 (%s) on %d modules of %s",
+            n_set, ",".join(sorted(_W8_SET)) or "off", n_w8, type(module).__name__,
         )
         return
     plans = QWEN4_EXP_GEMM_PLANS_BY_CAPABILITY.get(

@@ -46,23 +46,35 @@ def main():
     ap.add_argument("--shapes", default=DEFAULT_SHAPES)
     ap.add_argument("--ms", default="1,2,4,8,16")
     ap.add_argument("--min-gain", type=float, default=1.05)
-    ap.add_argument("--out", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "plans_sm86.json"))
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--w8", action="store_true",
+                    help="int8 weights + per-channel scale; baseline = w8_gemm.w8_gemm; writes plans_w8_sm86.json")
     a = ap.parse_args()
+    here = os.path.dirname(os.path.abspath(__file__))
+    a.out = a.out or os.path.join(here, "plans_w8_sm86.json" if a.w8 else "plans_sm86.json")
+    if a.w8:
+        import w8_gemm as W8
     torch.manual_seed(0)
     plans, report = {}, []
     grid = list(itertools.product([16, 32, 64, 128], [64, 128, 256], [1, 2, 4, 8, 16], [2, 4], [2, 3]))
     sms = torch.cuda.get_device_properties(0).multi_processor_count
     for sh in a.shapes.split(","):
         n, k = map(int, sh.split("x"))
-        nbytes = n * k * 2
+        nbytes = n * k * (1 if a.w8 else 2)
         copies = max(1, min(16, (64 << 20) // nbytes + 1))
         ws = [torch.randn(n, k, device="cuda", dtype=torch.bfloat16) * 0.02 for _ in range(copies)]
+        qs = [W8.quantize(w) for w in ws] if a.w8 else None
         reps = max(copies, 32)
         for m in map(int, a.ms.split(",")):
             x = torch.randn(m, k, device="cuda", dtype=torch.bfloat16)
-            ref = x.float() @ ws[0].float().t()
-            err_cub = (F.linear(x, ws[0]).float() - ref).abs().max().item()
-            t_cub = graph_time(lambda i: F.linear(x, ws[i % copies]), reps)
+            if a.w8:
+                ref = x.float() @ W8.dequant(*qs[0]).float().t()
+                err_cub = (W8.w8_gemm(x, *qs[0]).float() - ref).abs().max().item()
+                t_cub = graph_time(lambda i: W8.w8_gemm(x, *qs[i % copies]), reps)
+            else:
+                ref = x.float() @ ws[0].float().t()
+                err_cub = (F.linear(x, ws[0]).float() - ref).abs().max().item()
+                t_cub = graph_time(lambda i: F.linear(x, ws[i % copies]), reps)
             best = None
             for bn, bk, sk, nw, ns in grid:
                 programs = -(-n // bn) * sk
@@ -71,11 +83,18 @@ def main():
                     continue
                 cfg = (bn, bk, sk, nw, ns)
                 try:
-                    y = skinny_gemm(x, ws[0], cfg)
+                    if a.w8:
+                        y = skinny_gemm(x, qs[0][0], cfg, scale=qs[0][1])
+                    else:
+                        y = skinny_gemm(x, ws[0], cfg)
                     err = (y.float() - ref).abs().max().item()
                     if err > 2 * err_cub + 1e-3:
                         continue
-                    t = graph_time(lambda i: skinny_gemm(x, ws[i % copies], cfg), reps)
+                    if a.w8:
+                        t = graph_time(lambda i: skinny_gemm(x, qs[i % copies][0], cfg, scale=qs[i % copies][1]),
+                                       reps)
+                    else:
+                        t = graph_time(lambda i: skinny_gemm(x, ws[i % copies], cfg), reps)
                 except Exception:
                     continue
                 if best is None or t < best[0]:
@@ -86,8 +105,7 @@ def main():
                    "cfg": best and best[1], "gain": round(gain, 3), "err": best and best[2], "err_cublas": err_cub}
             report.append(row)
             print(json.dumps(row), flush=True)
-            if best and gain >= a.min_gain:
-                plans.setdefault(sh, {})[str(m)] = list(best[1])
+            plans.setdefault(sh, {})[str(m)] = list(best[1]) if best and gain >= a.min_gain else None
         del ws
         torch.cuda.empty_cache()
     json.dump(plans, open(a.out, "w"), indent=1)
