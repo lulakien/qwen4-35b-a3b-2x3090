@@ -1,28 +1,202 @@
-# qwen4-35b-3090
+# Qwen4-35B-A3B on 2x RTX 3090: a vLLM recipe for consumer Ampere GPUs
 
-Qwen4-35B-A3B (our W4A16 build of Qwen's official weights) on 2x RTX 3090 with vLLM TP2. See REPORT.md for decisions, numbers and next steps.
+Serve [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) on **two RTX 3090s** with vLLM tensor
+parallelism: 262K context (1M with an FP8 KV cache), PCIe only, no NVLink, no P2P, power-capped at 280 W.
 
-| path | what |
+Qwen's official checkpoints do not fit two 24 GB cards (BF16 needs ~73 GB on the GPUs, and sm_86 has no FP8 tensor
+cores), so this recipe serves a **W4A16 build made from Qwen's own BF16 weights**: INT4 routed experts, everything
+else unchanged (see [what precision you are running](#what-precision-you-are-running)). The pinned vLLM image runs
+the model on sm_86 as is. This repo adds file overlays (mounted read-only over that image, nothing rebuilt) that make
+it fast there, plus the launchers, the benchmark harness behind every number below, and the raw results.
+**No model weights are included**; [`quant/`](quant/) rebuilds the checkpoint.
+
+## What precision you are running
+
+| part | in Qwen's checkpoint | how this recipe serves it |
+|---|---|---|
+| routed MoE experts | BF16 | **INT4, group 32, symmetric** (RTN with a per-group MSE clip search, quantized here from the BF16 shards; mean relative RMSE 0.090). W4A16 Marlin kernels, fp32 accumulation |
+| n-gram embedding table (PLE/Engram, 20.5B params) | FP8 in Qwen's FP8 repo | Qwen's FP8 table byte for byte, in pinned host RAM |
+| dense projections (GDN, QSA, hyper-connections, shared expert, MTP fc) | BF16 | **int8 per output channel by default** (`w8dense`, converted at load). Leave `w8dense` out of `OVERLAYS` for BF16 |
+| draft heads (MTP / DFlash2 lm_head copy, DFlash2 body) | BF16 | int8 per channel. Draft proposals only; the target verifies every token |
+| target lm_head, norms, embedding, everything else | BF16 | BF16 |
+| KV cache | | BF16; FP8 E4M3 only on the `long1m` profile |
+
+Quality checks, same harness for every row ([REPORT.md section 7](REPORT.md#7-correctness)):
+- NLL on 6 fixed texts (885 tokens) is **0.983-0.986** as served, against 0.984-0.988 for the stock baseline and
+  0.979 published for the FP8 reference recipe.
+- int8 dense weights vs BF16: mean |Δlogprob| 0.030 against a 0.026 A/A floor, top-1 agreement 98.2% vs 98.6%.
+- Planted needles are found 3/3 at 16K, 64K, 128K and 250K, and at 1.04M on `long1m`. Tool-call streaming and
+  non-streaming outputs match.
+
+That is a regression gate, not a full evaluation: coding and long-reasoning quality have not been compared with an
+H100 deployment of the official weights.
+
+## Results
+
+| | stock baseline (MTP=1) | **`launch/general.sh`** | **`launch/agent.sh`** |
+|---|---|---|---|
+| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **274 / 343** (+52% / +69%) | 249 / **513** (+38% / +153%) |
+| decode, 1 stream, prose / code (sampled) | 178 / 201 | 269 / 340 | 228 / 486 |
+| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 671 / 892 | 470 / **985** |
+| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 326 / 324 / 334 / 275 | 339 / 274 (16K / 64K run) |
+| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.56 / 6.46 / 14 / 29 | **1.52 / 6.29** (16K / 64K run) |
+| cold prefill at 64K (tok/s) | 7,278 | 10,182 | 10,456 |
+| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.068 / 0.115 | 0.091 / 0.079 |
+| KV pool (tokens) at 262K max-model-len | 651,295 | 609,334 | 562,006 |
+
+- **general**: MTP k=2 speculative decoding. Best for mixed chat, prose and tool use.
+- **agent**: RadixArk's [DFlash2 drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (k=7) instead of MTP.
+  2.5x the stock speed on code; prose is ~10% slower than general and 4-stream prose ~30% slower. Its single-stream
+  numbers move ±25% from run to run with acceptance length.
+- **long1m**: the general overlays with an FP8 KV cache, 1,048,576 max-model-len and a 1.28M-token KV pool.
+  1.04M-token needle 3/3, cold TTFT 168 s, warm agent turn at 1M 0.45 s, decode at 1M depth 223 tok/s (measured
+  before round 4; [`results/ctx1m_general_pov`](results/ctx1m_general_pov)).
+- Up to 8 concurrent streams (8 streams: ~1,000-1,150 tok/s total). For several interactive agents sharing the
+  server, `MNBT=2048` keeps one agent's long prompt from stalling the others (REPORT.md section 7b).
+- Batch-1 bit-exact outputs are available with `DET=1` at ~no cost (identical requests give identical tokens and
+  logprobs; see Limitations).
+
+Raw data: [`results/full4_general`](results/full4_general), [`results/full4_agent`](results/full4_agent),
+[`results/ctx1m_general_pov`](results/ctx1m_general_pov); index in [`results/README.md`](results/README.md).
+
+## Quick start
+
+Requirements: 2x 24 GB NVIDIA Ampere GPUs (tested: RTX 3090), **64 GB host RAM** (the server pins ~45 GB: the
+n-gram table plus staging), Docker with the NVIDIA Container Toolkit, ~50 GB of disk for the checkpoints (plus room for one BF16 expert shard at a time while building).
+
+1. Build the W4A16 checkpoint (needs the BF16 expert shards once; they are streamed and deleted as they are
+   quantized, ~2.3 h on a 10 MB/s link). The commands are in [REPORT.md section 1](REPORT.md#1-checkpoint-decision).
+2. For the agent profile, download the drafter:
+   ```bash
+   hf download RadixArk/Qwen4-35B-A3B-Dflash2 --revision cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7 --local-dir ~/ai/models/qwen4-35b-a3b-dflash2
+   ```
+3. Start a profile (pulls the pinned image on first use):
+   ```bash
+   launch/general.sh        # or launch/agent.sh, launch/long1m.sh
+   docker logs -f qwen4-w4a16    # ready in ~60-90 s
+   ```
+   The OpenAI-compatible API is on `http://127.0.0.1:8020/v1`, model name `qwen4-35b-a3b-w4a16`, with the qwen4 tool
+   and reasoning parsers. Stop with `launch/stop.sh`. Paths and ports are switches in the `launch/serve.sh` header
+   (`MODEL_DIR`, `DRAFT_DIR`, `PORT`, `GPUS`, `MAXLEN`, ...).
+
+## Reproduce the numbers
+
+```bash
+scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast"
+python3 scripts/table.py full4_general mylabel
+```
+
+`fullsuite.sh` boots the configuration, runs [`bench/run_suite.sh`](bench/README.md) (decode at 1 and 4 streams,
+agent streams up to 262K, needles, NLL, tool-call parity, greedy comparison, 1 Hz telemetry) and stops. For quicker
+A/B runs use `scripts/matrix.sh` with a matrix file like the ones in `experiments/matrices/`, and
+`scripts/steptime.py` for the decode step time.
+
+Check the GEMM rate first (`tools/gemm_tflops.py`, see [gpu-unlock](#gpu-unlock)); prefill numbers depend on it.
+
+## What is in the recipe
+
+Each overlay is a folder under [`patches/`](patches/README.md), selected with `OVERLAYS=` and switched by its `env`
+file. In the profiles:
+
+| overlay | what it does |
 |---|---|
-| `launch/general.sh`, `launch/agent.sh`, `launch/long1m.sh` | the tuned profiles (MTP-2 / DFlash2 / 1M context) on `127.0.0.1:8020`, container `qwen4-w4a16` |
-| `launch/serve.sh` | the base launcher: env knobs documented in its header; with no env it starts the stock baseline |
-| `launch/image.env` | pinned image digest |
-| `patches/<name>/` | opt-in overlays: `mounts.txt` (file → container path, mounted read-only; a later overlay in `OVERLAYS` replaces an earlier one's file at the same path, e.g. `pov` over `hostar_ce`/`dflash2`), `env`, `stock.diff`, `stock.sha256`, standalone tests |
-| `quant/` | W4A16 builder (tonyd2wild's MIT script + provenance), size manifests |
-| `bench/` | stdlib benchmark harness; `bench/README.md` |
-| `scripts/` | `fullsuite.sh`, `matrix.sh`, `table.py`, profiling/micro-benchmarks, `fetch_bf16_src.sh` |
-| `results/<label>/` | raw JSON/CSV per configuration; `results/*table*.md`, `results/mtp_acceptance.md`, `results/profile/*.md` |
-| `notes/` | sm_86 code study, QSA, copy-engine all-reduce, determinism and drafter-training notes, plan |
-| `meta/` | config/index/tokenizer files of the two Qwen repos at the pinned revisions |
+| `skinny86` | Triton split-K GEMM for decode token counts, plans tuned on a 3090 |
+| `hostar_ce` + `hostll` | all-reduce without P2P: mapped host memory for small messages (a flag-in-word low-latency path up to 16 KB) and the DMA copy engines for prefill sizes; bit-exact vs NCCL |
+| `pov` | prefill all-reduce overlap and cross-layer pipelining: each half's transfer hides behind the other half's MoE and the next layer's input work |
+| `w8dense` | int8 per-channel dense projections (the one numerics change, see above) |
+| `hcfuse` | the hyper-connection mix in one kernel for decode |
+| `moefast` | MoE routing (top-k + alignment) in one kernel, deterministic |
+| `gdn86` | Triton GDN decode kernels for 1-2 requests |
+| `qsa86` | sm_86 tiles for QSA sparse attention |
+| `draftw8` | int8 draft heads and drafter body, replicated MTP projections |
+| `dflash2` | DFlash2 drafter support (agent profile) |
 
-Weights: `~/ai/models/qwen4-35b-a3b-w4a16-fp8ple` (served), `~/ai/models/qwen4-35b-a3b-fp8` (Qwen FP8 n-gram shards; hard links), `~/ai/models/qwen4-35b-a3b-dflash2` (RadixArk drafter @cb9d9b2).
-GPU work is serialized with `flock /tmp/qwen4-gpu.lock` (the suite scripts take it).
+How each was measured, and what was tried and rejected, is in [REPORT.md](REPORT.md) (sections 6 and 8) and
+[`notes/`](notes/).
+
+## Roadmap / help wanted
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) to help.
+
+| # | item | expected effect | status |
+|---|---|---|---|
+| 1 | **Split the attention core per part in prefill**: run GDN's chunk scan per half with the state handed over (as in chunked prefill), then QSA per query half, so one half's attention hides the other half's all-reduce. A 24K prefill still idles ~280 ms waiting at that point | ~5-10% cold TTFT | open. Estimate: GDN layers 3-5 h, QSA layers 3-4 h more |
+| 2 | DFlash2 by content and batch size: DFlash2 for code, MTP-2 for prose, shorter k at 4+ streams | agent prose and 4-stream prose back to general's level | open |
+| 3 | remaining decode launch overhead: fold `hc_combine_norm` into hcfuse, fuse the GDN conv update and gated norm, Marlin down + activation + sum, sampling without the logits all-gather, an LL path for the 32 KB agent all-reduces | ~0.5-0.8 ms per step (~7-10%) | open |
+| 4 | calibrated expert quantization (GPTQ/AutoRound) instead of RTN | quality | waiting for calibration support |
+| 5 | numbers on other cards (3090 Ti, A5000, A6000, 4090), NVLink pairs, stock cards without gpu-unlock | coverage | **help wanted**: open a benchmark report |
+
+## Test machine
+
+| | |
+|---|---|
+| GPUs | 2x NVIDIA GeForce RTX 3090 24 GB, power limit 280 W each (stock 350 W) |
+| GPU links | PCIe 4.0 x8 / x8, no NVLink, no P2P (`nvidia-smi topo`: PHB) |
+| GPU firmware mod | [gpu-unlock](https://github.com/Zagitta/gpu-unlock) active on both cards (see below) |
+| CPU / RAM | AMD Ryzen 7 9700X, 64 GB DDR5 (59 GB usable) |
+| OS | CachyOS, Linux 7.3.7-2-cachyos, NVIDIA driver 620.85.02 |
+| container | Docker 29.10.1, NVIDIA Container Toolkit |
+| image | `vllm/vllm-openai` @ `sha256:63a160da...` (vLLM 0.1.dev26393+gf247de72b, torch 2.14.0+cu132, triton 3.8.0, Python 3.14), pinned in `launch/image.env` |
+| model | `Qwen/Qwen4-35B-A3B` @ `849378c` (BF16 experts) and `Qwen/Qwen4-35B-A3B-FP8` @ `4d35041` (n-gram table), Apache-2.0 |
+
+### gpu-unlock
+
+GeForce Ampere cards run BF16 tensor-core math with FP32 accumulation at half rate. Zagitta's
+[gpu-unlock](https://github.com/Zagitta/gpu-unlock) kernel module lifts that limit. Prefill uses exactly that math
+(Marlin W4A16 experts, dense GEMMs, attention), so **the prefill numbers above depend on it**; decode is
+memory-bound and does not change. With the unlock these cards sustain ~92 TFLOPS dense BF16 at 280 W; a stock 3090
+is rated for 71. It is third-party software that reprograms the GPU: read its README first. Check the rate with
+`tools/gemm_tflops.py` before benchmarking; a GPU reset after boot silently drops the unlock.
+
+## Limitations and known issues
+
+- **Tied to one image build.** Every overlay replaces a whole file of the pinned build (vLLM `gf247de72b`). Pull by
+  digest; a newer image will need the overlays rebased. Each overlay's `stock.diff` shows its change.
+- **Tested only on RTX 3090 (sm_86).** Other 24 GB Ampere cards should behave the same but are untested.
+- **Needs ~45 GB of host RAM per server** for the n-gram table and staging, peaking around 50 GB while loading. Run
+  one server at a time; `launch/serve.sh` refuses to start a second one or start with too little free memory
+  (a second server on this 59 GB machine once took it down).
+- **The expert quantization is RTN, not calibrated.** NLL matches Qwen's FP8 reference within noise, but this is not
+  an official Qwen quant.
+- **Prefill is PCIe-bound.** At x8/x8 the all-reduces carry ~15 GB/s per direction. Cold 64K takes ~6.3-6.5 s, 262K
+  ~29 s; `long1m` with FP8 KV took ~2.8 min for a cold 1M prompt (before round 4).
+- **Temperature 0 is not bit-deterministic by default**: MoE route placement and the QSA top-k order vary between
+  runs. `DET=1` makes identical batch-1 requests bit-identical (prompt logprobs and greedy decode) at ~no cost; it
+  does not cover different batch mixes or prefix-cache hits.
+- **DFlash2 (`agent`) trades prose for code**: prose is ~10% slower than `general`, and 4-stream prose ~30% slower.
+- **Vision is off** (`TEXT_ONLY=1`, `--language-model-only`). `TEXT_ONLY=0` loads the vision tower; it is untested here.
+- **The first boot compiles kernels** (~1-2 min); they are cached in `~/.cache/qwen4-w4a16` (`CACHE_DIR`). Delete
+  the Triton cache after changing a kernel.
+
+## Layout
+
+```
+launch/      serve.sh (all switches in its header), general.sh, agent.sh, long1m.sh, stop.sh, image.env (pinned digest)
+patches/     the overlays (README.md lists them); each has mounts.txt, env, stock.sha256, stock.diff and tests
+quant/       the W4A16 builder (tonyd2wild's MIT script + provenance) and size manifests
+bench/       stdlib benchmark harness (README.md lists the scripts)
+scripts/     fullsuite.sh, matrix.sh, table.py, steptime.py, profiling and micro-benchmarks, fetch_bf16_src.sh
+tools/       env_report.sh (for issues), gemm_tflops.py (gpu-unlock check)
+results/     raw JSON per configuration (README.md is the index); profile/ has trace summaries
+experiments/ matrices/: the A/B matrix files behind REPORT.md
+notes/       engineering notes: sm_86 code study, QSA, copy-engine all-reduce, determinism, hcfuse, moefast,
+             qsamr, drafter training, speed round 4
+meta/        config, index and tokenizer files of the two Qwen repos at the pinned revisions
+REPORT.md    the long write-up: decisions, every measurement, dead ends, next steps
+```
+
+## Contributing
+
+Benchmark reports from other cards, bug reports, ideas and patches are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md)
+and the issue templates.
 
 ## License
 
-Apache-2.0 (`LICENSE`), except:
+Apache-2.0 ([`LICENSE`](LICENSE)), except:
 - `quant/quantize_w4a16.py`: MIT, copied from [tonyd2wild/Qwen4-35B-A3B-RTX3090](https://github.com/tonyd2wild/Qwen4-35B-A3B-RTX3090) (`quant/LICENSE`).
-- Overlay files under `patches/` that replace vLLM source files are modified copies of vLLM (Apache-2.0, copyright contributors to the vLLM project); each overlay's `stock.diff` shows the changes against the pinned image, and `patches/dflash2` applies tonyd2wild's Apache-2.0 tap diff.
+- Overlay files under `patches/` that replace vLLM source files are modified copies of vLLM (Apache-2.0, copyright
+  contributors to the vLLM project); each overlay's `stock.diff` shows the changes against the pinned image, and
+  `patches/dflash2` applies tonyd2wild's Apache-2.0 tap diff.
 - `meta/` holds config and tokenizer files from Qwen's model repos (Apache-2.0).
 
-Model weights are not included; `REPORT.md` section 1 shows how to rebuild the W4A16 checkpoint from Qwen's official weights.
+Model weights are not included.

@@ -53,3 +53,21 @@ NLL stayed 0.979-0.986 (band 0.976-0.987), tool parity PASS everywhere.
 ## Final profiles (full suites, `results/full4_*`)
 general: 274/343 tok/s prose/code greedy (was 260/324), 64K cold 6.46 s (was 6.94), needles 3/3 to 250K, NLL 0.986.
 agent: 249/513 (was 238/479), 64K cold 6.29 s (was 6.64), needles 3/3 at 16K/64K, NLL 0.983.
+
+## Result folders of this round
+| label | change on top of the previous row |
+|---|---|
+| `gen_base`, `agt_base` | start (final3 overlays) |
+| `gen_la` | + LOCAL_ARGMAX (dropped) |
+| `gen_ll` | + hostll |
+| `gen_lg`, `agt_lg` | + gdn86 |
+| `gen_lh`, `agt_lh`, `det_lh` | + hcfuse (`det_*` = same with `DET=1` and det_check) |
+| `gen_pp2`/`gen_pp3`/`gen_pp4`, `det_pp2` | + pov pipelining with 2/3/4 parts |
+| `gen_mf`, `agt_mf`, `det_mf` | + moefast (fused default) |
+| `gen_mf0` | moefast with `QWEN4_MOEFAST_FUSE=0` |
+| `gen_ag`, `agt_ag` | + host all-gather cap 2 MB (dropped) |
+| `gen_fc` | + replicated MTP fc |
+| `gen_pre`, `det_pre` | + next-layer GDN in_proj in the tail |
+| `agt_bw` | + int8 DFlash2 body |
+| `gen_qs`, `det_qs` | + qsamr (not adopted) |
+| `full4_general`, `full4_agent` | final full suites |

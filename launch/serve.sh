@@ -8,7 +8,7 @@
 #   MTP [1]          draft tokens for the built-in MTP head; 0 = off
 #   KV [auto]        auto = BF16 KV; fp8 = --kv-cache-dtype fp8 (Triton QSA path byte-decodes fp8 in software on sm_86)
 #   DET [0]          1 = append overlays detalign + determinism: identical requests give bit-identical outputs
-#                    (batch 1, no prefix-cache hit); costs ~2-5% decode, ~0.5% prefill (REPORT section 7)
+#                    (batch 1, no prefix-cache hit); ~free with moefast in OVERLAYS (+0.03 ms/step), 2-5% without
 #   LOCAL_ARGMAX [0] 1 = MTP drafts take a vocab-parallel argmax (needs draftw8; no full draft-logit gather)
 #   DRAFT_HEAD []    fp8 = MTP draft uses an FP8 weight-only copy of lm_head (target head unchanged)
 #   SPEC [mtp]       mtp = built-in MTP head (MTP tokens); dflash2 = RadixArk DFlash2 drafter, k=7 (needs OVERLAYS

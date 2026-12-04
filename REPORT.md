@@ -13,7 +13,7 @@ Inkling containers and ports (8010-8013) were not touched. The Qwen server is th
 | agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 326 / 324 / 334 / 275 | 339 / 274 (16K/64K run) |
 | cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.56 / 6.46 / 14 / 29 | **1.52 / 6.29** (16K/64K run) |
 | cold prefill at 64K (tok/s) | 7,278 | 10,182 | 10,456 |
-| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.071 / 0.118 | 0.092 / 0.076 |
+| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.068 / 0.115 | 0.091 / 0.079 |
 | needles 16K/64K/128K/250K (3 codes each) | 1/3*, 3/3, 3/3, 3/3 | 3/3 all | 3/3 (16K, 64K) |
 | NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.986 | 0.983 |
 | tool-call stream/non-stream parity | pass** | pass | pass |
@@ -231,6 +231,8 @@ With both (`DET=1` in `launch/serve.sh`), three identical requests with fresh ca
 
 Cost (`results/det_ab_table.md`, reduced suite; NLL and tool-call parity unchanged): general greedy prose/code 260/320 → 249/314 tok/s, 4-stream code 855 → 807; agent 232/473 → 221/456, 4-stream code 1021 → 917; cold prefill −0.5%. So it is opt-in. Scope: batch 1 only (a request's bits still depend on what else is in the batch and on prefix-cache hits); FP8 KV/1M and prompts over one 8K chunk not retested; the stock path without our overlays has one more order-dependent op on long prompts (not chased, the profiles never use it).
 
+After round 4 (`notes/speed-round4.md`), moefast does the alignment deterministically and the top-k id sort is one Triton launch, so `DET=1` costs ~0.03 ms/step on the general profile (7.227 vs 7.193 ms; `results/det_pre`), still 4219/4219 and 5/5.
+
 ## 7b. Concurrency, multi-agent and 1M context
 
 Concurrency (`bench/concurrency.py`; 256 forced code tokens per stream, greedy; measured on the BF16-dense profiles before w8dense; `results/final_*/concurrency.json`):
@@ -299,7 +301,7 @@ Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are 
 
 ## 10. Next steps (by expected value)
 
-1. **Split the attention core per part in prefill.** After round 4's pipelining, a 24K prefill still idles ~280 ms waiting for the first part's attention all-reduce right after `out_proj` (`results/profile/prefill_pp2_rank0.md`), because nothing else in the layer is independent of it. Running GDN's chunk scan per half (state hand-off as in chunked prefill) and QSA per query half would let part 1's attention overlap part 0's transfer: up to ~10-12% more cold TTFT. Needs per-part attention metadata (what vLLM's DBO does, rejected for Qwen4 PLE/QSA).
+1. **Split the attention core per part in prefill.** After round 4's pipelining, a 24K prefill still idles ~280 ms waiting for the first part's attention all-reduce right after `out_proj` (`results/profile/prefill_pp2_rank0.md`), because nothing else in the layer is independent of it. Running GDN's chunk scan per half (state hand-off as in chunked prefill) and QSA per query half would let part 1's attention overlap part 0's transfer: up to ~10-12% more cold TTFT. Needs per-part attention metadata (what vLLM's DBO does, rejected for Qwen4 PLE/QSA). Estimate: GDN layers first (30 of 40, most of the idle time) 3-5 h; QSA layers 3-4 h more (indexer and sparse attention need per-half query metadata).
 2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
 3. **Remaining decode launch tax**: fold `hc_combine_norm` into hcfuse (~0.15 ms/step), fuse causal_conv1d_update + gated norm into gdn86, Marlin down + act + moe_sum (~0.25 ms), vocab-parallel sampling without the logits all-gather (D5: ~0.13 ms general / ~0.33 ms agent), a lower-overhead LL format so the 32 KB agent all-reduces also take the LL path. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
 4. Calibrated quantization (GPTQ/AutoRound on the experts) instead of RTN, once transformers supports qwen4 calibration; current NLL already matches Qwen's FP8 within noise.

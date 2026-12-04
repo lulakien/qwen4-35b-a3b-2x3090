@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Boot each server config in turn and run a reduced suite (decode_ab, agent_stream short/16k/64k, nll,
 # toolcall parity) into results/<label>/. Each line of the matrix: "<label> <env assignments...>".
-# usage: scripts/matrix.sh MATRIX_FILE
+# usage: scripts/matrix.sh MATRIX_FILE   (the matrices used for REPORT.md are in experiments/matrices/)
 set -u
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE"

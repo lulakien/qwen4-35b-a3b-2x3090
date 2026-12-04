@@ -1,4 +1,4 @@
-# opt-in: int8 W8A16 copy of lm_head for the draft model only (MTP head or DFlash2 candidates); outputs stay exact
+# opt-in: int8 W8A16 for the draft model only (MTP/DFlash2 lm_head copy, QWEN4_DRAFT_BODY_W8 = DFlash2 body) and replicated MTP fc (QWEN4_MTP_FC_REPL); target outputs stay exact
 mtp.py /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/mtp.py
 qwen3_dflash2.py /usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py
 w8_gemm.py /draftw8/w8_gemm.py
