@@ -90,6 +90,14 @@ if [ "${FORCE:-0}" != 1 ]; then
     [ "${used:-0}" -gt 500 ] && { echo "GPU$g busy (${used} MiB); free it or FORCE=1"; exit 1; }
   done
 fi
+# Not bypassed by FORCE: one server pins ~45 GB of host RAM (n-gram table + staging, ~50 GB peak while loading)
+# on a 59 GB box; a second server alongside exhausted host memory and crashed the machine (2026-12-04 17:25).
+others=$(docker ps --filter "ancestor=$IMAGE" --format '{{.Names}}' | grep -vx "$NAME" || true)
+[ -z "$others" ] || { echo "another server from this image is running ($others); stop it first (NAME=<name> launch/stop.sh)"; exit 1; }
+avail_gib=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1048576 ))
+if [ "$(docker ps -q -f name="^${NAME}$")" = "" ] && [ "$avail_gib" -lt "${MIN_HOST_GIB:-45}" ]; then
+  echo "only ${avail_gib} GiB host RAM available; a server needs ~45 GiB (MIN_HOST_GIB=${MIN_HOST_GIB:-45})"; exit 1
+fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 mkdir -p "$HERE/logs"
 printf '%q ' "${CMD[@]}" > "$HERE/logs/$NAME.last_cmd.txt"; echo >> "$HERE/logs/$NAME.last_cmd.txt"

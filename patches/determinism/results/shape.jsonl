@@ -1,0 +1,4 @@
+{"op": "dense_linear_M1_vs_M3", "group": "shape", "equal": false, "maxdiff": 1.0, "note": ""}
+{"op": "marlin_moe_M1_vs_M3", "group": "shape", "equal": false, "maxdiff": 3555328.0, "note": ""}
+{"op": "qsa_attn_decode_rows1_vs_rows20", "group": "shape", "equal": false, "maxdiff": 0.0009765625, "note": "num_splits/num_warps are keyed on rows*num_kv_heads"}
+{"op": "gdn_prefill_T512_vs_T1024", "group": "shape", "equal": true, "maxdiff": 0.0, "note": "chunk size is fixed at 64, so prefill is chunk-invariant"}

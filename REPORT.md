@@ -118,9 +118,22 @@ The lm_head (508 MB/rank) runs on every target pass and on every draft pass.
 - NCCL all-reduce 37% (4.5 MB each, ~7.6 GB/s through host SHM);
 - Marlin MoE 15%; QSA sparse attention 12% (GB300 tile table, 1 CTA/SM on sm_86); GEMMs 19%.
 
-16K cold prefill with `pov` (`results/profile/prefill_pov_rank0.md`):
+Cold prefill with `pov`, 23,853 tokens (3 chunks of 7,616 plus 1,005), rank 0 (`results/profile/prefill_pov_rank0.md`):
 - The copy-engine all-reduce moves ~20 GB per window at 14.9 GB/s, about the PCIe gen4 x8 limit. That is ~715 ms of transfer against ~650 ms of hyper-connection + MoE compute that can hide it.
 - The compute stream still idles ~530 ms, mostly waiting before the first attention part and after the last MoE part. Attention cannot overlap, because each layer needs the previous layer's fully reduced MoE output.
+
+Prefill roofline, with gpu_unlock giving ~92 TFLOPS BF16 per GPU at 280 W (user-measured):
+- The model needs ~6.3 GFLOP per token at 64K (config arithmetic: ~2.8B active GEMM parameters plus attention and indexer), so the compute roofline is ~29K tok/s. The measured 9.5-9.9K tok/s is ~33% of it.
+
+| kernel class (rank 0, 2,418 ms wall) | ms | achieved |
+|---|---|---|
+| Marlin W4 MoE (8 routed + shared, 41 layers) | 375 | ~74 TFLOPS (~80%) |
+| dense GEMMs (cuBLAS; w8dense dequantizes for prefill) | 564 | ~56 TFLOPS (~61%) |
+| QSA sparse prefill attention | 313 | ~13 TFLOPS (~14%) |
+| HC, norms, elementwise, other small kernels (memory-bound) | ~550 | |
+| exposed all-reduce | ~560 | |
+
+Achieved TFLOPS = config FLOPs / measured kernel time (estimates). Remaining levers: a tensor-core block-sparse QSA prefill kernel (~8-10%), fusing the HC/norm/elementwise chain (~8-12%), and cross-layer all-reduce pipelining (~15-20%). Together that is roughly 14-17K tok/s.
 
 ## 6. Optimizations (each opt-in, measured in order)
 
@@ -138,6 +151,13 @@ The lm_head (508 MB/rank) runs on every target pass and on every draft pass.
 | `patches/pov` (with hostar_ce) | prefill all-reduce overlap. Attention and MoE are built without their internal all-reduce; the decoder tail runs as one custom op that splits chunks of ≥1024 tokens in two and overlaps each half's copy-engine all-reduce (async `start`/`finish`, 4 host slots) with the other half's HC + MoE compute. Smaller batches, decode included, take the plain path | cold prefill +8-9% (general 64K 7.50→6.90 s, 16K 1.82→1.67 s; agent 64K 7.17→6.58 s). Decode and per-step cost unchanged. Logprob vs w8 reference: mean \|Δ\| 0.0256, top-1 98.1% (A/A floor 0.026 / 98.6%) |
 
 MTP sweep (`results/mtp_acceptance.md`): extra draft positions cost about 1.3-1.4 ms per step, while acceptance per position falls to 0.66 / 0.27 / 0.08 (prose) and 0.89 / 0.61 / 0.23 (code).
+
+Speculative decoding on the final profiles (`results/spec_latency/summary.md`). Per-step GPU time, 1 stream:
+- general (MTP-2): verifier 6.55 ms for 3 tokens, drafter 1.20 ms for 2 passes;
+- agent (DFlash2): verifier 8.15 ms for 8 tokens, drafter 1.25 ms for 1 block pass;
+- spec off: 5.75 ms per token (174 tok/s).
+
+Mean acceptance length, greedy: general 2.04 prose / 2.54 code; agent 2.26 / 4.68.
 
 | optimized build | prose tok/s | code tok/s | step cost vs k=0 |
 |---|---|---|---|
@@ -236,6 +256,7 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 - HC sequence parallel (`--enable-hc-sp`, built into the model): reduce-scatter/all-gather instead of all-reduce, and the hyper-connection work split across ranks. Slower on both axes: decode -15%, prefill -8% (`results/general_hcsp`).
 - `pov` with 4 splits instead of 2: no gain (64K 6.90 s both). Prefill is PCIe-bound (see section 5).
 - Process slips along the way: an unpinned `hf download --include` (fixed), and xet downloads stalling (used `HF_HUB_DISABLE_XET=1`).
+- **Machine crash at 17:25 (kernel panic; cause not confirmed).** At 17:23:43, while the benchmark server loaded, the NVIDIA driver failed a host-memory allocation (`NVRM: ... Out of memory [NV_ERR_NO_MEMORY] ... system_mem.c`). That was the only such failure in ~20 server loads that day. The server then served normally for ~2 minutes (MT-Bench, HumanEval, GSM8K finished); the journal stops at 17:25:45 with no panic record and no Xid, MCE or OOM-killer entries. Servers ran one at a time under the GPU lock (the previous one exited at 17:21:56). Each load peaks at ~50 GB of host memory (pinned n-gram table plus staging; 4-5 GB of it goes to swap) on a 59 GB box, so host-memory pressure is the main lead. `launch/serve.sh` now refuses, even with `FORCE=1`, to start while another container from the image runs, or when MemAvailable is below 45 GiB (`MIN_HOST_GIB`). Long runs now log memory every 2 s to disk.
 
 ## 9. Reproduce
 
