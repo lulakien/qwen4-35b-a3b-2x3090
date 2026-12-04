@@ -71,11 +71,12 @@ for o in ${OVERLAYS:-}; do
   [ -f "$HERE/patches/$o/env" ] && while read -r kv; do [ -n "$kv" ] && MOUNTS+=(-e "$kv"); done < "$HERE/patches/$o/env"
 done
 
+VLLM_EXTRA=${VLLM_EXTRA:-}
 CMD=(docker run -d --name "$NAME" --gpus "\"device=$GPUS\"" --ipc=host --shm-size 16g -p "127.0.0.1:$PORT:8000"
      -e NCCL_P2P_DISABLE=1 -e NCCL_CUMEM_ENABLE=0 -e VLLM_USE_RUST_FRONTEND=1 -e TRITON_CACHE_DIR=/root/.cache/triton
      -v "$CACHE_DIR":/root/.cache -v "$MODEL_DIR":/models/model:ro
      ${MOUNTS[@]+"${MOUNTS[@]}"} ${EXTRA_ENV:-}
-     "$IMAGE" /models/model "${ARGS[@]}" "$@")
+     "$IMAGE" /models/model "${ARGS[@]}" ${VLLM_EXTRA//,/ } "$@")   # VLLM_EXTRA: extra vLLM flags, comma-separated
 if [ "${DRY_RUN:-0}" = 1 ]; then printf '%q ' "${CMD[@]}"; echo; exit 0; fi
 
 [ -f "$MODEL_DIR/model.safetensors.index.json" ] || { echo "no model in $MODEL_DIR"; exit 1; }

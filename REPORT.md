@@ -24,6 +24,10 @@ Inkling containers and ports (8010-8013) were not touched. The Qwen server is th
 
 - **general** = MTP k=2 + int8 draft head + skinny GEMM + host/copy-engine all-reduce + QSA tuning + 8192-token prefill chunks. Best for mixed chat, prose and tool use.
 - **agent** = the same overlays with RadixArk's DFlash2 drafter (k=7) instead of MTP. Twice the stock speed on code. Prose is ~10% slower than general, and 4-stream prose is about 22% slower.
+- **long1m** (`launch/long1m.sh`) = the general overlays with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool is 1.16M tokens. Results:
+  - 1.04M-token needle: 3/3, cold TTFT 174 s;
+  - warm agent turn at 1M: 0.45 s (996,608 cached tokens);
+  - decode at 1M depth: 171-187 tok/s; with `SPEC=dflash2` added: 228 tok/s, needle 3/3, warm turn 0.30 s.
 
 Everything beyond stock is opt-in (overlays under `patches/`, bind-mounted read-only over the pinned image). `launch/serve.sh` with no env still launches the stock baseline.
 
@@ -162,6 +166,36 @@ Each change was therefore judged against this A/A band, not by exact match:
 
 `VLLM_BATCH_INVARIANT=1` (bitwise reproducibility, per the vLLM blog) was not tried on sm_86. It is the next step if exact A/B comparisons are needed.
 
+## 7b. Concurrency, multi-agent and 1M context
+
+Concurrency (`bench/concurrency.py`; 256 forced code tokens per stream, greedy; `results/final_*/concurrency.json`):
+
+| streams | general: total tok/s (per stream) | agent: total tok/s (per stream) |
+|---|---|---|
+| 1 | 242 (252) | 395 (411) |
+| 2 | 441 (232-241) | 474 (284-329) |
+| 4 | 668 (181-194) | 743 (194-251) |
+| 8 | 1,018 (136-143) | 1,151 (150-173) |
+
+No errors and no OOM at 8 streams. Peak memory is 22.2-22.4 of 24.6 GB per card.
+
+**Second agent joins.** The first agent decodes while a newcomer sends a cold 150K prompt; during that prefill the first agent is almost starved, getting one decode step per prefill chunk:
+
+| prefill chunk (`MNBT`) | newcomer cold TTFT | first agent's longest stall |
+|---|---|---|
+| 8192 (profile default) | 18.0 s | 0.97 s |
+| 4096 | 19.0 s | 0.49 s |
+| 2048 | 21.3 s | 0.22 s |
+
+Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/`. For several interactive agents sharing the server, use `MNBT=2048 launch/general.sh`; for one agent, 8192 is fastest.
+
+**1M context** (`launch/long1m.sh`; `results/ctx1m_general_fp8kv/`, `results/ctx1m_agent_fp8kv/`):
+- FP8 KV with 4096-token chunks, 2 sequences and util 0.95 gives a 1,163,231-token pool (DFlash2: 1,152,808).
+- Needles (3 codes): 500K 3/3 with 70 s TTFT; 1.04M 3/3 with 174 s (MTP-2) / 164 s (DFlash2).
+- agent_stream at 1M: cold 165 s (6,040 tok/s prefill); warm turn 0.45 s / 0.30 s with ~997K prefix-hit tokens.
+- Decode at 1M depth: 187 tok/s (MTP-2) / 228 tok/s (DFlash2, acceptance length 3.0). Short-context code decode on the 1M DFlash2 server: 449 tok/s greedy.
+- Peak memory 22.45 GB per card. BF16 KV cannot hold 1M on these cards: its pool is 505-651K tokens.
+
 ## 8. Failures and dead ends
 
 - vLLM's FP8 draft head (`draft_lm_head_quantization: fp8`) refuses sm_86 (needs SM89+), and dense Marlin has no sm_86 cubin. This is why the int8 Triton head in `patches/draftw8` exists.
@@ -170,13 +204,15 @@ Each change was therefore judged against this A/A band, not by exact match:
 - The SM-driven host all-reduce at prefill sizes is 15-20% slower than NCCL; it is kept for messages ≤256 KB only.
 - The BF16 checkpoint cannot be served here at all (section 1).
 - Harness issues found and fixed: the needle answer budget, and the tool-call parity test being too strict (prose preambles, A/A nondeterminism).
+- vLLM's dual-batch overlap (`--enable-dbo`, which has an `all-reduce-overlap` schedule for pure TP) is rejected by the model: `NotImplementedError: Qwen4Exp PLE/QSA does not support dual-batch overlap or microbatching`. Prefill compute/communication overlap would need model work (next steps).
+- Fused split-K reduction in skinny86 (last CTA sums the partials): bit-exact and about 200 fewer launches per step, but only +1-2% end-to-end. Kept.
 - Process slips along the way: an unpinned `hf download --include` (fixed), and xet downloads stalling (used `HF_HUB_DISABLE_XET=1`).
 
 ## 9. Reproduce
 
 ```bash
 cd ~/ai/qwen4-35b-3090
-launch/general.sh            # or launch/agent.sh; stock: launch/serve.sh; stop: launch/stop.sh
+launch/general.sh            # or launch/agent.sh / launch/long1m.sh; stock: launch/serve.sh; stop: launch/stop.sh
 docker logs -f qwen4-w4a16   # ready in ~60-90 s ("OpenAI server is ready")
 scripts/fullsuite.sh mylabel "MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,draftw8,qsa86"
 python3 scripts/table.py mtp1_bf16kv_ram final_general final_agent mylabel
@@ -186,7 +222,7 @@ Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are 
 
 ## 10. Next steps (by expected value)
 
-1. **Prefill compute/communication overlap.** All-reduce is still about 30% of cold prefill; split each chunk into two micro-batches so one's all-reduce overlaps the other's GEMMs, as Inkling's CEAR tail did. Expected 15-25% on cold TTFT.
+1. **Prefill compute/communication overlap.** All-reduce is still about 30% of cold prefill. It needs Qwen4 PLE/QSA support for vLLM's dual-batch overlap (rejected today), or a model-level split of each chunk into two micro-batches so one's all-reduce overlaps the other's GEMMs. Expected 15-25% on cold TTFT, which also shortens multi-agent stalls.
 2. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile.
 3. **Remaining decode GEMMs and Marlin MoE**: an int8 W8A16 option for GDN/HC projections (Inkling saw +3-8%). This is a numerics change and needs the NLL gate.
 4. Try `VLLM_BATCH_INVARIANT=1` on sm_86 for exact A/B comparisons.

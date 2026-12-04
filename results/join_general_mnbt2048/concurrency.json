@@ -1,0 +1,110 @@
+{
+ "levels": [
+  {
+   "n": 1,
+   "wall_s": 1.0136380195617676,
+   "aggregate_tok_s": 252.5556412245449,
+   "errors": 0,
+   "per_stream_decode": [
+    266.5
+   ],
+   "ttft_s": [
+    0.056
+   ]
+  }
+ ],
+ "join": {
+  "join_tokens": 150525,
+  "newcomer_ttft_s": 21.335775892999663,
+  "newcomer_error": null,
+  "first_decode_before": 111.71374554363787,
+  "first_decode_during": 6.631305360929017,
+  "first_decode_after": 92.23000626377502,
+  "first_max_stall_s": 0.22257652699772734,
+  "first_total_decode": 43.24447223763709,
+  "gpu_mem_before": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 21902,
+    "memory_total_mib": 24576
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 21918,
+    "memory_total_mib": 24576
+   }
+  ],
+  "gpu_mem_after": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 22414,
+    "memory_total_mib": 24576
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 22430,
+    "memory_total_mib": 24576
+   }
+  ]
+ },
+ "meta": {
+  "timestamp": "2026-12-04T14:30:19+03:00",
+  "base": "http://127.0.0.1:8020",
+  "model": "qwen4-35b-a3b-w4a16",
+  "python": "3.14.10",
+  "gpus": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 277.63,
+    "clocks_sm": 1905,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22414,
+    "temperature_gpu": 67.56,
+    "utilization_gpu": 96
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 277.35,
+    "clocks_sm": 1905,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22430,
+    "temperature_gpu": 61.59,
+    "utilization_gpu": 89
+   }
+  ],
+  "host_memory": {
+   "total_mib": 61399,
+   "available_mib": 17547,
+   "used_mib": 43851
+  },
+  "server_models": {
+   "object": "list",
+   "data": [
+    {
+     "id": "qwen4-35b-a3b-w4a16",
+     "object": "model",
+     "created": 1796383819,
+     "owned_by": "vllm-frontend-rs",
+     "root": "/models/model",
+     "parent": null,
+     "max_model_len": 262144
+    }
+   ]
+  },
+  "args": {
+   "levels": "1",
+   "join_tokens": 150000,
+   "out": "results/join_general_mnbt2048/concurrency.json"
+  }
+ }
+}

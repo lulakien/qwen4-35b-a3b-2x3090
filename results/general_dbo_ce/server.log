@@ -1,0 +1,55 @@
+(MainProcess pid=1) INFO 12-04 11:09:01 [startup.py:38] 
+(MainProcess pid=1) INFO 12-04 11:09:01 [startup.py:38]        █     █     █▄   ▄█
+(MainProcess pid=1) INFO 12-04 11:09:01 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.1.dev26393+gf247de72b
+(MainProcess pid=1) INFO 12-04 11:09:01 [startup.py:38]   █▄█▀ █     █     █     █  model   /models/model
+(MainProcess pid=1) INFO 12-04 11:09:01 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(MainProcess pid=1) INFO 12-04 11:09:01 [startup.py:38] 
+(MainProcess pid=1) INFO 12-04 11:09:01 [startup.py:96] non-default args: {'model_tag': '/models/model', 'api_server_count': 1, 'enable_auto_tool_choice': True, 'tool_call_parser': 'qwen4', 'enable_prompt_tokens_details': True, 'model': '/models/model', 'trust_remote_code': True, 'max_model_len': 262144, 'served_model_name': ['qwen4-35b-a3b-w4a16'], 'reasoning_parser': 'qwen4', 'tensor_parallel_size': 2, 'enable_dbo': True, 'dbo_decode_token_threshold': 4096, 'disable_custom_all_reduce': True, 'gpu_memory_utilization': 0.94, 'enable_prefix_caching': True, 'language_model_only': True, 'max_num_batched_tokens': 8192, 'max_num_seqs': 8, 'speculative_config': {'method': 'mtp', 'num_speculative_tokens': 2, 'index_share_for_mtp_iteration': True}}
+(MainProcess pid=1) WARNING 12-04 11:09:01 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_CE_ALLREDUCE_MAX_BYTES
+(MainProcess pid=1) WARNING 12-04 11:09:01 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_CE_ALLREDUCE_PIECES
+(MainProcess pid=1) WARNING 12-04 11:09:01 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_HOST_ALLREDUCE_DIR
+(MainProcess pid=1) WARNING 12-04 11:09:01 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_CE_ALLREDUCE
+(MainProcess pid=1) WARNING 12-04 11:09:01 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_HOST_ALLREDUCE
+(MainProcess pid=1) INFO 12-04 11:09:01 [model.py:789] Resolved architecture: Qwen4MoeForConditionalGeneration
+(MainProcess pid=1) INFO 12-04 11:09:01 [model.py:846] Defaulting to tokenizer_mode='qwen4' for Qwen4MoeForConditionalGeneration
+(MainProcess pid=1) INFO 12-04 11:09:01 [model.py:2407] Using max model len 262144
+(MainProcess pid=1) WARNING 12-04 11:09:02 [registry.py:295] Using a slow tokenizer. This might cause a significant slowdown. Consider using a fast tokenizer instead.
+(MainProcess pid=1) INFO 12-04 11:09:02 [model.py:1043] All limits of multimodal modalities supported by the model are set to 0, running in text-only mode.
+(MainProcess pid=1) INFO 12-04 11:09:02 [model.py:1100] Disabled mm_prefix attention mode because multimodal inputs are configuration-disabled. Attention backends without mm_prefix support may now be selected.
+(MainProcess pid=1) INFO 12-04 11:09:02 [model.py:789] Resolved architecture: Qwen4ExpMTP
+(MainProcess pid=1) INFO 12-04 11:09:02 [model.py:2407] Using max model len 1048576
+(MainProcess pid=1) WARNING 12-04 11:09:02 [config.py:89] Enabling num_speculative_tokens > 1 will run multiple times of forward on same MTP layer,which may result in lower acceptance rate
+(MainProcess pid=1) INFO 12-04 11:09:02 [speculative.py:1628] Overriding draft model max model len from 1048576 to 262144
+(MainProcess pid=1) INFO 12-04 11:09:02 [scheduler.py:394] Chunked prefill is enabled with max_num_batched_tokens=8192.
+Traceback (most recent call last):
+  File "/usr/local/bin/vllm", line 10, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/main.py", line 117, in main
+    args.dispatch_function(args)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/serve.py", line 153, in cmd
+    run_multi_api_server(args)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/serve.py", line 331, in run_multi_api_server
+    vllm_config = engine_args.create_engine_config(usage_context=usage_context)
+  File "/usr/local/lib/python3.14/dist-packages/vllm/engine/arg_utils.py", line 2924, in create_engine_config
+    config = VllmConfig(
+        model_config=model_config,
+    ...<31 lines>...
+        shutdown_timeout=self.shutdown_timeout,
+    )
+  File "/usr/local/lib/python3.14/dist-packages/pydantic/_internal/_dataclasses.py", line 121, in __init__
+    s.__pydantic_validator__.validate_python(ArgsKwargs(args, kwargs), self_instance=s)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/config/vllm.py", line 1655, in __post_init__
+    self.try_verify_and_update_config()
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/config/vllm.py", line 3043, in try_verify_and_update_config
+    cls.verify_and_update_config(self)
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/config.py", line 1628, in verify_and_update_config
+    raise NotImplementedError(
+        "Qwen4Exp PLE/QSA does not support dual-batch overlap or microbatching"
+    )
+NotImplementedError: Qwen4Exp PLE/QSA does not support dual-batch overlap or microbatching
