@@ -1,0 +1,5 @@
+# [tapdump] prefill tap dump for DFlash2 drafter training (tools/drafter/dump_taps.py, notes/drafter-finetune-runbook.md).
+# List it LAST in OVERLAYS (after pov): model.py = patches/pov/model.py + tapdump.diff (rebuild with ./apply.sh when pov
+# changes) and replaces pov's model.py. Inert unless QWEN4_TAP_DUMP_DIR is set (tools/drafter/serve_tapdump.sh sets it).
+model.py /usr/local/lib/python3.14/dist-packages/vllm/models/qwen4_exp/nvidia/model.py
+tapdump.py /tapdump/tapdump.py

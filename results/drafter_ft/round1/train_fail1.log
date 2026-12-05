@@ -1,0 +1,132 @@
++ env NCCL_P2P_DISABLE=1 NCCL_CUMEM_ENABLE=0 /home/eren/ai/drafter-env/.venv/bin/specforge train -c tools/drafter/configs/qwen4-w4a16-dflash2-ft.yaml run_id=qwen4-dflash2-ft-r1 output_dir=/home/eren/ai/data/drafter/runs/qwen4-dflash2-ft-r1 initialization.checkpoint=/home/eren/ai/data/drafter/ckpt/qwen4-dflash2-canonical data.hidden_states_path=/home/eren/ai/data/drafter/ds/round1/train data.eval_hidden_states_path=/home/eren/ai/data/drafter/ds/round1/eval deployment.trainer.nproc_per_node=2 training.accumulation_steps=8
+
+*****************************************
+Setting OMP_NUM_THREADS environment variable for each process to be 1 in default, to avoid your system being overloaded, please further tune the variable for optimal performance in your application as needed. 
+*****************************************
+[rank1]: Traceback (most recent call last):
+[rank1]:   File "<frozen runpy>", line 198, in _run_module_as_main
+[rank1]:   File "<frozen runpy>", line 88, in _run_code
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 413, in <module>
+[rank1]:     raise SystemExit(main())
+[rank1]:                      ^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 405, in main
+[rank1]:     status = cli.main(args=argv, prog_name="specforge", standalone_mode=False)
+[rank1]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 1560, in main
+[rank1]:     rv = self.invoke(ctx)
+[rank1]:          ^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 2054, in invoke
+[rank1]:     return _process_result(sub_ctx.command.invoke(sub_ctx))
+[rank1]:                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 1414, in invoke
+[rank1]:     return ctx.invoke(self.callback, **ctx.params)
+[rank1]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 911, in invoke
+[rank1]:     return callback(*args, **kwargs)
+[rank1]:            ^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 264, in train
+[rank1]:     _train(bind_run(role_config, resolved.algorithm))
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 147, in _train
+[rank1]:     result = build_application_run(resolved, topology=topology).run()
+[rank1]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/application/composition.py", line 155, in build_application_run
+[rank1]:     return build_training_run(
+[rank1]:            ^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/training/assembly.py", line 620, in build_training_run
+[rank1]:     trainer = build_offline_runtime(
+[rank1]:               ^^^^^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/launch.py", line 717, in build_offline_runtime
+[rank1]:     return _assemble_trainer(
+[rank1]:            ^^^^^^^^^^^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/launch.py", line 130, in _assemble_trainer
+[rank1]:     trainer = Trainer(
+[rank1]:               ^^^^^^^^
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/training/trainer.py", line 182, in __init__
+[rank1]:     validate_fixed_accumulation_plan(
+[rank1]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/training/schedule.py", line 99, in validate_fixed_accumulation_plan
+[rank1]:     raise ValueError(
+[rank1]: ValueError: fixed training plan ends with incomplete gradient accumulation: 562 micro-batches across 1 epoch(s) is not divisible by accumulation_steps=8 (remainder=2); adjust batch/accumulation/epochs or set max_steps <= 70
+[rank0]: Traceback (most recent call last):
+[rank0]:   File "<frozen runpy>", line 198, in _run_module_as_main
+[rank0]:   File "<frozen runpy>", line 88, in _run_code
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 413, in <module>
+[rank0]:     raise SystemExit(main())
+[rank0]:                      ^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 405, in main
+[rank0]:     status = cli.main(args=argv, prog_name="specforge", standalone_mode=False)
+[rank0]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 1560, in main
+[rank0]:     rv = self.invoke(ctx)
+[rank0]:          ^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 2054, in invoke
+[rank0]:     return _process_result(sub_ctx.command.invoke(sub_ctx))
+[rank0]:                            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 1414, in invoke
+[rank0]:     return ctx.invoke(self.callback, **ctx.params)
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/click/core.py", line 911, in invoke
+[rank0]:     return callback(*args, **kwargs)
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 264, in train
+[rank0]:     _train(bind_run(role_config, resolved.algorithm))
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/cli.py", line 147, in _train
+[rank0]:     result = build_application_run(resolved, topology=topology).run()
+[rank0]:              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/application/composition.py", line 155, in build_application_run
+[rank0]:     return build_training_run(
+[rank0]:            ^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/training/assembly.py", line 620, in build_training_run
+[rank0]:     trainer = build_offline_runtime(
+[rank0]:               ^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/launch.py", line 717, in build_offline_runtime
+[rank0]:     return _assemble_trainer(
+[rank0]:            ^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/launch.py", line 130, in _assemble_trainer
+[rank0]:     trainer = Trainer(
+[rank0]:               ^^^^^^^^
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/training/trainer.py", line 182, in __init__
+[rank0]:     validate_fixed_accumulation_plan(
+[rank0]:   File "/home/eren/ai/drafter-env/SpecForge/specforge/training/schedule.py", line 99, in validate_fixed_accumulation_plan
+[rank0]:     raise ValueError(
+[rank0]: ValueError: fixed training plan ends with incomplete gradient accumulation: 562 micro-batches across 1 epoch(s) is not divisible by accumulation_steps=8 (remainder=2); adjust batch/accumulation/epochs or set max_steps <= 70
+W1205 06:09:31.092000 1089874 torch/distributed/elastic/multiprocessing/api.py:1028] Sending process 1089954 closing signal SIGTERM
+E1205 06:09:31.205000 1089874 torch/distributed/elastic/multiprocessing/api.py:1002] failed (exitcode: 1) local_rank: 1 (pid: 1089955) of binary: /home/eren/ai/drafter-env/.venv/bin/python
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/torch/distributed/run.py", line 1142, in <module>
+    main()
+  File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 380, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/torch/distributed/run.py", line 1138, in main
+    run(args)
+  File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/torch/distributed/run.py", line 1129, in run
+    elastic_launch(
+  File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 197, in __call__
+    return launch_agent(
+           ^^^^^^^^^^^^^
+  File "/home/eren/ai/drafter-env/.venv/lib/python3.11/site-packages/torch/distributed/launcher/api.py", line 386, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+specforge.cli FAILED
+------------------------------------------------------------
+Failures:
+[1]:
+  time      : 2026-12-05_06:09:31
+  host      : eren01
+  rank      : 0 (local_rank: 0)
+  exitcode  : -15 (pid: 1089954)  (SIGTERM)
+  error_file: <N/A>
+  traceback : Signal 15 (SIGTERM) received by PID 1089954
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-12-05_06:09:31
+  host      : eren01
+  rank      : 1 (local_rank: 1)
+  exitcode  : 1 (pid: 1089955) 
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================

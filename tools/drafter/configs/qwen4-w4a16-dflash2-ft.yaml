@@ -1,0 +1,77 @@
+# DFlash2 fine-tune, one round, on self-distilled data from OUR W4A16 target (notes/drafter-training.md option (a),
+# section 7 step 5; runbook: notes/drafter-finetune-runbook.md). SpecForge @4d1f47f, offline colocated mode.
+#   ~/ai/drafter-env/.venv/bin/specforge train -c tools/drafter/configs/qwen4-w4a16-dflash2-ft.yaml [key=value ...]
+# Paths are absolute (SpecForge resolves relative paths against the working directory). Round N: override
+# run_id, output_dir, data.* and initialization.checkpoint (the previous round's canonical checkpoint).
+model:
+  # The trainer never loads the target: only embed_tokens + lm_head (bf16, 2 x 1.02 GB) are read from here.
+  target_model_path: /home/eren/ai/models/qwen4-35b-a3b-w4a16-fp8ple
+  embedding_key: model.language_model.embed_tokens.weight
+  lm_head_key: lm_head.weight
+  torch_dtype: bfloat16
+  use_liger_kernel: null     # auto: Liger RMSNorm/SwiGLU on CUDA
+  use_fused_conv: null       # auto: Triton grouped conv on CUDA
+
+# The RadixArk drafter converted to canonical form (tools/drafter/convert_dflash2.py import); its config.json is
+# the draft structure, so no `draft:` section (SpecForge rejects a draft that differs from the checkpoint).
+initialization:
+  checkpoint: /home/eren/ai/data/drafter/ckpt/qwen4-dflash2-canonical
+
+data:
+  hidden_states_path: /home/eren/ai/data/drafter/ds/round1/train       # tools/drafter/build_dataset.py output
+  eval_hidden_states_path: /home/eren/ai/data/drafter/ds/round1/eval
+  max_length: 8192
+  dataloader_num_workers: 4
+
+training:
+  # Trainer's DFlash2 recipe (docs/sections/concepts/DFlash2.md; the Qwen3.8 recipe's best-AL variant): hard-label
+  # CE on the gold tokens (= the target's greedy output here) with exponential position decay gamma 7, plus the
+  # strict unary top-16 selector CE. RadixArk's 0.1 CE + 0.9 L1 (kind: ce_l1) needs teacher logits, i.e. the
+  # target's final hidden state per position, which the tap dump does not capture (see the runbook).
+  loss:
+    execution:
+      chunk_size: 128        # blocks per 248k-vocab projection chunk (~1 GB fp32 logits)
+      checkpoint: true       # recompute the projection in backward instead of keeping logits
+    terms:
+      token: {kind: ce}
+      selector: {coefficient: 1.0}
+  weighting: {kind: exponential, gamma: 7.0}
+  objective_options:
+    num_anchors: 512         # blocks per sample (RadixArk/SpecForge default; most response positions at our lengths)
+    selector_warmup_ratio: 0.0005
+    selector_ramp_ratio: 0.0005
+    selector_stop_gradient: false
+  # Frozen codebooks (2 x [248320, 256] = 127.1M params): the selector's hidden_projection still trains.
+  frozen:
+    - candidate_selector.predecessor_codebook
+    - candidate_selector.successor_codebook
+  num_epochs: 1
+  batch_size: 1
+  accumulation_steps: 8      # x 2 ranks = 16 samples per optimizer step
+  learning_rate: 2.0e-4      # fine-tune (6e-4 from scratch in the RadixArk recipe)
+  lr_scheduler: cosine
+  warmup_ratio: 0.04
+  min_lr_ratio: 0.0
+  weight_decay: 0.0
+  max_grad_norm: 1.0
+  optimizer: adamw
+  attention_backend: flex_attention
+  runtime: fsdp2
+  fsdp_sharding: SHARD_GRAD_OP
+  save_interval: 0           # final checkpoint only (one epoch, ~125 steps per round)
+  eval_interval: 50
+  log_interval: 5
+  dist_timeout: 30
+  seed: 42
+
+tracking:
+  report_to: tensorboard
+
+run_id: qwen4-dflash2-ft-r1
+output_dir: /home/eren/ai/data/drafter/runs/qwen4-dflash2-ft-r1
+
+deployment:
+  mode: local_colocated
+  trainer:
+    nnodes: 1
+    nproc_per_node: 2        # single-GPU plan: deployment.trainer.nproc_per_node=1 training.accumulation_steps=16

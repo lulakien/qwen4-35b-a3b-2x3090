@@ -1,0 +1,37 @@
+--- a/model.py
++++ b/model.py
+@@ -641,6 +641,24 @@
+ # [t2w-dflash-taps] DFlash/EAGLE3 aux hidden-state tap
+ _T2W_TAP_MODE = os.environ.get("QWEN4_DFLASH_TAP", "mix")
+ 
++# [tapdump] QWEN4_TAP_DUMP_DIR=<dir>: while <dir>/ARMED exists, TP rank 0 writes the DFlash2 taps (the
++# aux_hidden_states above) + token ids of every prefill segment to <dir>/chunks (patches/tapdump/tapdump.py,
++# client tools/drafter/dump_taps.py). Unset (the default): inert, one None check per forward.
++_TAPDUMP_DIR = os.environ.get("QWEN4_TAP_DUMP_DIR") or None
++_TAPDUMP_HOOK = None
++
++
++def _tapdump(model, input_ids, positions, query_start_loc, aux):  # [tapdump]
++    global _TAPDUMP_HOOK
++    if _TAPDUMP_HOOK is None:
++        import sys
++
++        sys.path.insert(0, os.environ.get("QWEN4_TAP_DUMP_MODULE_DIR", "/tapdump"))
++        import tapdump
++
++        _TAPDUMP_HOOK = tapdump.hook
++    _TAPDUMP_HOOK(model, input_ids, positions, query_start_loc, aux)
++
+ 
+ def _t2w_aux_tap(
+     block_input: torch.Tensor, hyper_hidden: torch.Tensor, hc_count: int
+@@ -1186,6 +1204,9 @@
+                 injection = None
+                 hidden_states = hidden_states + deepstack_embed
+ 
++        if _TAPDUMP_DIR is not None and aux_hidden_states:  # [tapdump]
++            _tapdump(self, input_ids, positions, query_start_loc, aux_hidden_states)
++
+         if not get_pp_group().is_last_rank:
+             # PP transports one tensor, not the delayed HC tuple. Materialize
+             # with the HC module that produced the pending injection.

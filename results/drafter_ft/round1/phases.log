@@ -1,0 +1,11 @@
+2026-12-05 05:15:20 round 1: boot agent profile + tapdump overlay
+2026-12-05 05:16:06 gen: train prompts, budget 2500000 positions
+2026-12-05 05:58:26 gen: held-out prompts (once; resumable)
+2026-12-05 06:02:05 dump: taps for round 1
+2026-12-05 06:06:44 build: SpecForge offline features (deletes the dumps as it goes)
+2026-12-05 06:09:12 train: qwen4-dflash2-ft-r1 from /home/eren/ai/data/drafter/ckpt/qwen4-dflash2-canonical on 2 GPU(s)
+2026-12-05 06:10:25 train: qwen4-dflash2-ft-r1 from /home/eren/ai/data/drafter/ckpt/qwen4-dflash2-canonical on 2 GPU(s), 1124 samples -> 70 optimizer steps
+2026-12-05 06:14:03 export: /home/eren/ai/data/drafter/runs/qwen4-dflash2-ft-r1/qwen4-dflash2-ft-r1-latest -> /home/eren/ai/models/qwen4-dflash2-ft-r1 (+ canonical copy for round 2)
+2026-12-05 06:14:15 eval: baseline drafter
+2026-12-05 06:20:23 eval: round 1 drafter (/home/eren/ai/models/qwen4-dflash2-ft-r1)
+2026-12-05 06:26:33 round 1 done: compare results/drafter_ft/round1/*_ft_r1.json with results/drafter_ft/baseline/*_base.json
