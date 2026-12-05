@@ -7,6 +7,8 @@
 
 Texts: bench/texts.py TEXTS + PASSAGES + EXTRA (prose, code, math, JSON, multilingual) and ~3K tokens of the
 seeded synthetic code repo. Uses vLLM's prompt_logprobs (POST /v1/completions, max_tokens 1).
+--long CHARS: instead, ONE prompt of all texts followed by the repo corpus, cut to CHARS characters (e.g. 80000,
+~24K tokens: several full prefill chunks), to exercise the chunked/split prefill path.
 """
 import argparse
 import json
@@ -19,9 +21,12 @@ import common as C  # noqa: E402
 import texts as T  # noqa: E402
 
 
-def corpus():
+def corpus(long_chars=0):
     out = {f"text:{name}": text for name, text in T.TEXTS.items()}
     out["repo_code"] = C.repo_corpus(seed=7)[:12000]
+    if long_chars:
+        text = "\n\n".join(out.values()) + "\n\n" + C.repo_corpus(seed=7)[12000:]
+        return {f"long{long_chars}": text[:long_chars]}
     return out
 
 
@@ -47,8 +52,9 @@ def main():
     ap.add_argument("mode", choices=["record", "compare"])
     ap.add_argument("--ref")
     ap.add_argument("--out", default="logprob_ref.json")
+    ap.add_argument("--long", type=int, default=0, metavar="CHARS")
     a = ap.parse_args()
-    data = {name: score(text) for name, text in corpus().items()}
+    data = {name: score(text) for name, text in corpus(a.long).items()}
     if a.mode == "record":
         C.write_result(a.out, {"texts": data}, a)
         n = sum(len(v["logprobs"]) for v in data.values())

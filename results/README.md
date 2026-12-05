@@ -9,7 +9,7 @@ the server log and a `summary.md`. Tables across folders: `python3 scripts/table
 
 | folder | what |
 |---|---|
-| `full4_general`, `full4_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 4 (`full4_table.md`) |
+| `final5_general`, `final5_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 5 (`final5_table.md`: vs round 4); `det6_gen`, `det6_agt`: their `DET=1` bitwise checks |
 | `ctx1m_general_pov` | `launch/long1m.sh`: 1M-token needle, agent stream at 1M |
 | `mtp1_bf16kv_ram` | the stock baseline (no overlays, MTP=1) |
 
@@ -17,10 +17,12 @@ the server log and a `summary.md`. Tables across folders: `python3 scripts/table
 
 | folders | what |
 |---|---|
-| `final_*`, `final2_*`, `final3_*` | earlier profile rounds (BF16 dense; + w8dense; + pov) with their tables |
+| `final_*`, `final2_*`, `final3_*`, `full4_*` | earlier profile rounds (BF16 dense; + w8dense; + pov; round 4) with their tables |
 | `stock_*`, `opt_*`, `skinny86_*`, `profA*`, `profB*` | stock options and the first optimization steps (REPORT.md section 6) |
 | `general_*`, `agent_*`, `join_*` | single-option experiments: DBO, HC-SP, MNBT, pov splits, w8all, fused split-K |
-| `gen_*`, `agt_*` | round-4 A/B runs (`notes/speed-round4.md` maps each label to its change) |
+| `gen_*`, `agt_*` | round-4 and round-5 A/B runs (`notes/speed-round4.md`, `notes/speed-round5.md` map each label to its change) |
+| `split_*`, `split_quality`, `needle_l1m_*` | prefill attention split A/B and quality checks (`notes/attn-split.md`) |
+| `drafter_ft/` | DFlash2 drafter fine-tune rounds (`notes/drafter-finetune-runbook.md`) |
 | `det_*`, `det_bisect`, `aa_probe` | determinism work: `DET=1` bit-exactness checks (`det_check.json`) and the bisection (`det_ab_table.md`) |
 | `spec_al`, `spec_latency`, `mtp_acceptance.md` | speculative-decoding acceptance and per-step timing |
 | `soak_agent` | long multi-turn agent soak |

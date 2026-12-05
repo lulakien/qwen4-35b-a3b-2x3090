@@ -1,0 +1,3 @@
+# attention split: A/B on the lead's 04:03 decode defaults (draftw8/hcfuse/hostll env), baseline in the same matrix
+split_base4 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+split_all4 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1,-e,QWEN4_POV_PRE_QSA=1

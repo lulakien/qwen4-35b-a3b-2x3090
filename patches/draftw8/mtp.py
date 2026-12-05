@@ -508,6 +508,11 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
     def compute_logits(
         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
     ) -> torch.Tensor | None:
+        small = _draft_vocab(self, hidden_states, "logits")  # [draft-vocab] opt-in, see below
+        if small is not None:
+            full = small.new_full((small.shape[0], self.logits_processor.org_vocab_size), float("-inf"))
+            full[:, self.__dict__["_dv"].ids] = small
+            return full
         head = _draft_w8_head(self, hidden_states)
         return self.logits_processor(head if head is not None else self.lm_head, hidden_states)
 
@@ -517,6 +522,9 @@ class Qwen4ExpMTP(nn.Module, SupportsHCSP, SupportsPP, Qwen4ExpMixtureOfExperts)
     def get_top_tokens(
         self, hidden_states: torch.Tensor, spec_step_idx: int = 0
     ) -> torch.Tensor:
+        top = _draft_vocab(self, hidden_states, "argmax_ids")  # [draft-vocab]
+        if top is not None:
+            return top
         head = _draft_w8_head(self, hidden_states)
         return self.logits_processor.get_top_tokens(
             head if head is not None else self.lm_head, hidden_states
@@ -562,8 +570,8 @@ class _W8HeadMethod:
 
 
 def _draft_w8_head(model: nn.Module, hidden_states: torch.Tensor):
-    if not _DRAFT_W8:
-        return None
+    if not _DRAFT_W8 or __import__("os").environ.get("QWEN4_DRAFT_VOCAB"):
+        return None  # [draft-vocab] replaces the full int8 copy (large-M fallback uses the bf16 head)
     head = model.__dict__.get("_w8_head")
     if head is None:
         if torch.cuda.is_current_stream_capturing():
@@ -582,3 +590,16 @@ def _draft_w8_head(model: nn.Module, hidden_states: torch.Tensor):
         __import__("logging").getLogger(__name__).warning("MTP draft lm_head: int8 W8A16 copy %s (%.0f MB)", tuple(q.shape), q.numel() / 1e6)
     return head
 
+
+
+
+# [draft-vocab] sm86 patch (opt-in): trimmed replicated int8 draft head, see /draftw8/draft_vocab.py.
+def _draft_vocab(model: nn.Module, hidden_states: torch.Tensor, fn: str):
+    if not os.environ.get("QWEN4_DRAFT_VOCAB"):
+        return None
+    import sys
+
+    sys.path.insert(0, os.environ.get("QWEN4_DRAFT_HEAD_W8_DIR", "/draftw8"))
+    import draft_vocab as _dv
+
+    return getattr(_dv, fn)(model, hidden_states, model.logits_processor.org_vocab_size, "MTP")

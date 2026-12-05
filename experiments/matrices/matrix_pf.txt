@@ -1,0 +1,9 @@
+# round 5: on top of the draft vocab: HC weight L2 prefetch from the all-reduce kernel (HOSTAR_PF_BLOCKS + QWEN4_HC_PREFETCH),
+# copy-engine logits all-gather (VLLM_CE_ALLGATHER), MTP=3
+gen_dvb MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy
+gen_pf32 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,HOSTAR_PF_BLOCKS=32,-e,QWEN4_HC_PREFETCH=1
+gen_ceag MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,VLLM_CE_ALLGATHER=1
+gen_k3 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast MTP=3 EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy
+agt_dvb SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy
+agt_pf32 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,HOSTAR_PF_BLOCKS=32,-e,QWEN4_HC_PREFETCH=1
+agt_ceag SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,VLLM_CE_ALLGATHER=1

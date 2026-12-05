@@ -1,0 +1,9 @@
+# attention split per part in prefill (patches/pov [pov-split], notes/attn-split.md): back-to-back A/B, run twice
+split_base MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+split_gdn MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1
+split_gdnqsa MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1
+split_all MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1,-e,QWEN4_POV_PRE_QSA=1
+split_base2 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+split_gdn2 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1
+split_gdnqsa2 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1
+split_all2 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1,-e,QWEN4_POV_PRE_QSA=1

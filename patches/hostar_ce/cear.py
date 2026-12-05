@@ -175,3 +175,37 @@ class CopyEngineAllReduce:
         out.add_(x)  # fp32 add, rounded once: bit-identical to NCCL's two-rank sum
         self.end()
         return out
+
+    # -- [ceAG] all-gather (opt-in, VLLM_CE_ALLGATHER=1): same pieces, slots, counters and parity as all_reduce
+    # (both ranks issue the same collectives in the same order), but each H2D lands in the peer's half of the
+    # output and this rank's half is a device copy. Pure copies: bit-identical to NCCL's all-gather.
+    gather_min = 0
+
+    def eligible_gather(self, x: torch.Tensor) -> bool:
+        return (os.environ.get("VLLM_CE_ALLGATHER", "0") == "1" and self.eligible(x)
+                and x.numel() * x.element_size() > self.gather_min)
+
+    def all_gather(self, x: torch.Tensor) -> torch.Tensor:
+        """[2, *x.shape] = (rank 0's x, rank 1's x)."""
+        nbytes = x.numel() * x.element_size()
+        if nbytes > self.cap:
+            raise ValueError(f"ceAG: {nbytes} B tensor exceeds the {self.cap} B cap")
+        out = torch.empty((2,) + tuple(x.shape), dtype=x.dtype, device=x.device)
+        xp, op = x.data_ptr(), out[1 - self.rank].data_ptr()
+        self.begin()
+        for off, nb in self._plan(nbytes):
+            rc = _d2h(ctypes.c_void_p(self._slot(self.rank, off)), xp + off, nb, self._send_ptr)
+            self.sent += 1
+            rc |= _write(self._send_ptr, self.flag_mine, self.sent & 0xFFFFFFFF, 0)
+            assert rc == 0, f"ceAG send failed: {rc}"
+            self.received += 1
+            rc = _wait(self._recv_ptr, self.flag_peer, self.received & 0xFFFFFFFF,
+                       CU_STREAM_WAIT_VALUE_GEQ)
+            rc |= _h2d(op + off, ctypes.c_void_p(self._slot(1 - self.rank, off)), nb,
+                       self._recv_ptr)
+            assert rc == 0, f"ceAG recv failed: {rc}"
+        cur = torch.cuda.current_stream(self.device)
+        out[self.rank].copy_(x)
+        cur.wait_stream(self.recv_stream)
+        self.end()
+        return out

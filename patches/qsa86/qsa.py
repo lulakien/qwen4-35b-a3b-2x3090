@@ -759,6 +759,33 @@ def _select_config(
     return BLOCK_N, num_warps, num_tiles, num_splits
 
 
+# [pov-split] Set by the pov overlay's model.py (QWEN4_POV_ATTN_SPLIT=1) around one QSA layer's prefill:
+# (num_rows, row bounds, callback). The call over exactly those prefill rows then runs per row range and
+# calls callback(a, b) after each (o_proj + all-reduce start for the range), so the next range's attention
+# overlaps the previous range's transfer. Rows are independent; at prefill row counts the sm_86 table runs
+# one split (no merge), so each row's math is the same as in one call.
+_POV_ROWS = None
+
+
+def _pov_rows_attention(
+    q, k_cache, v_cache, indices, block_table, token_to_req, out, k_scale, v_scale,
+    output_gate, positions, compress_ratio,
+) -> torch.Tensor:
+    global _POV_ROWS
+    plan, _POV_ROWS = _POV_ROWS, None  # once per layer call
+    if out is None:
+        out = torch.empty(q.shape, dtype=torch.bfloat16, device=q.device)
+    for a, b in plan[1]:
+        qsa_sparse_paged_attention(
+            q[a:b], k_cache, v_cache, indices[a:b], block_table, token_to_req[a:b], True,
+            out[a:b], k_scale, v_scale, output_gate=output_gate[a:b],
+            positions=None if positions is None else positions[a:b],
+            compress_ratio=compress_ratio,
+        )
+        plan[2](a, b)
+    return out
+
+
 def qsa_sparse_paged_attention(
     q: torch.Tensor,
     k_cache: torch.Tensor,
@@ -794,6 +821,16 @@ def qsa_sparse_paged_attention(
     `[rows, selection_width]` resolved physical rows of the supplied cache
     view, which split-K reads without the block table.
     """
+    if (
+        _POV_ROWS is not None
+        and use_prefill_config
+        and valid_counts is None
+        and q.shape[0] == _POV_ROWS[0]
+    ):
+        return _pov_rows_attention(
+            q, k_cache, v_cache, indices, block_table, token_to_req, out, k_scale,
+            v_scale, output_gate, positions, compress_ratio,
+        )
     if q.ndim != 3 or k_cache.ndim != 4 or v_cache.shape != k_cache.shape:
         raise ValueError("QSA sparse attention received invalid Q/K/V shapes")
     if indices.ndim != 2 or indices.shape[0] != q.shape[0]:

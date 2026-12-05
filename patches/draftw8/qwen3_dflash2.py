@@ -569,6 +569,9 @@ class DFlash2Qwen3ForCausalLM(DFlashQwen3ForCausalLM):
     def compute_candidates(
         self, hidden_states: torch.Tensor
     ) -> tuple[torch.Tensor, torch.Tensor]:
+        dv = _draft_vocab_topk(self, hidden_states)  # [draft-vocab] opt-in, see below
+        if dv is not None:
+            return dv
         head = _draft_w8_head(self)
         return self.candidate_logits_processor.get_top_k_tokens(
             head if head is not None else self.lm_head,
@@ -599,8 +602,8 @@ class _W8HeadMethod:
 
 
 def _draft_w8_head(model: torch.nn.Module):
-    if not _DRAFT_W8:
-        return None
+    if not _DRAFT_W8 or __import__("os").environ.get("QWEN4_DRAFT_VOCAB"):
+        return None  # [draft-vocab] replaces the full int8 copy (large-M fallback uses the bf16 head)
     head = model.__dict__.get("_w8_head")
     if head is None:
         if torch.cuda.is_current_stream_capturing():
@@ -656,3 +659,28 @@ def _draft_w8_body(model: torch.nn.Module) -> None:
             n += 1
     log.warning("DFlash2 draft body W8: int8 W8A16 on %d linear modules", n)
 
+
+
+# [draft-vocab] sm86 patch (opt-in, QWEN4_DRAFT_VOCAB): candidates are the top-k of a trimmed vocabulary scored by a
+# replicated int8 head (/draftw8/draft_vocab.py); no vocab-parallel top-k gather. Value post-processing (scale,
+# soft cap) is the same as LogitsProcessor.get_top_k_tokens. Only proposals change; the target verifies every token.
+def _draft_vocab_topk(model: torch.nn.Module, hidden_states: torch.Tensor):
+    if not __import__("os").environ.get("QWEN4_DRAFT_VOCAB"):
+        return None
+    import sys
+
+    sys.path.insert(0, __import__("os").environ.get("QWEN4_DRAFT_HEAD_W8_DIR", "/draftw8"))
+    import draft_vocab as _dv
+    from vllm.model_executor.layers.logits_processor import _topk
+
+    lp = model.candidate_logits_processor
+    res = _dv.topk_ids(model, hidden_states, lp.org_vocab_size, "DFlash2", model.model.candidate_selector.top_k, _topk)
+    if res is None:
+        return None
+    ids, values = res
+    values = values.float()
+    if lp.scale != 1.0:
+        values = values * lp.scale
+    if lp.soft_cap is not None:
+        values = torch.tanh(values / lp.soft_cap) * lp.soft_cap
+    return ids, values

@@ -1,0 +1,8 @@
+# round 5: trimmed draft vocabulary (draftw8 [draft-vocab]) and LL all-reduce up to 32 KB
+gen_b5 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+gen_dv96 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,QWEN4_DRAFT_VOCAB_K=98304
+gen_dv96la MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast LOCAL_ARGMAX=1 EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,QWEN4_DRAFT_VOCAB_K=98304
+gen_dv64la MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast LOCAL_ARGMAX=1 EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,QWEN4_DRAFT_VOCAB_K=65536
+agt_b5 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+agt_dv96 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,QWEN4_DRAFT_VOCAB_K=98304
+agt_ll32 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,HOSTAR_LL_MAX_BYTES=32768

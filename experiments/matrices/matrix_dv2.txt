@@ -1,0 +1,4 @@
+# round 5: DFlash2 draft-vocab acceptance check (repeat + wider vocab)
+agt_b5r SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+agt_dv96r SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,QWEN4_DRAFT_VOCAB_K=98304
+agt_dv128 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB=/draftw8/draft_vocab_order.npy,-e,QWEN4_DRAFT_VOCAB_K=131072

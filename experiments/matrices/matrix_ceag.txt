@@ -1,0 +1,7 @@
+# round 5: copy-engine all-gather of the target logits, now through pov's cear.py (the earlier test never reached it)
+gen_ceag5_b MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+gen_ceag5 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,VLLM_CE_ALLGATHER=1
+agt_ceag5 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,VLLM_CE_ALLGATHER=1
+agt_ceag5_b SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+gen_ceag5_b2 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+gen_ceag5_2 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,VLLM_CE_ALLGATHER=1

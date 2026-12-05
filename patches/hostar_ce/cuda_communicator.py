@@ -384,6 +384,9 @@ class CudaCommunicator(DeviceCommunicatorBase):
                 # copies + two semaphores per piece only pay off above a few hundred KB
                 self.host_ar.cap + 1 if self.host_ar is not None else (256 << 10),
             )
+            if self.ce_ar is not None:
+                host_ag = getattr(self, "host_ag", None)
+                self.ce_ar.gather_min = host_ag.cap if host_ag is not None else 0
 
         if self.use_all2all:
             if self.all2all_backend in ("naive", "allgather_reducescatter"):
@@ -680,6 +683,19 @@ class CudaCommunicator(DeviceCommunicatorBase):
                 input_size = ag_in.size()
                 out = host_ag.all_gather(ag_in)
                 out = out.reshape((self.world_size,) + input_size).movedim(0, dim)
+                return out.reshape(
+                    input_size[:dim]
+                    + (self.world_size * input_size[dim],)
+                    + input_size[dim + 1 :]
+                )
+        # [ceAG] opt-in (VLLM_CE_ALLGATHER=1): eager all-gathers above the SM path's cap (the target logits,
+        # 0.75-2 MB per rank in decode) through the copy engines; bit-identical (pure copies).
+        ce = getattr(self, "ce_ar", None)
+        if ce is not None and hasattr(ce, "eligible_gather"):
+            ag_in = input_.contiguous()
+            if ce.eligible_gather(ag_in):
+                input_size = ag_in.size()
+                out = ce.all_gather(ag_in).movedim(0, dim)
                 return out.reshape(
                     input_size[:dim]
                     + (self.world_size * input_size[dim],)

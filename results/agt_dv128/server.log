@@ -1,0 +1,562 @@
+(MainProcess pid=1) INFO 12-04 23:48:08 [startup.py:38] 
+(MainProcess pid=1) INFO 12-04 23:48:08 [startup.py:38]        █     █     █▄   ▄█
+(MainProcess pid=1) INFO 12-04 23:48:08 [startup.py:38]  ▄▄ ▄█ █     █     █ ▀▄▀ █  version 0.1.dev26393+gf247de72b
+(MainProcess pid=1) INFO 12-04 23:48:08 [startup.py:38]   █▄█▀ █     █     █     █  model   /models/model
+(MainProcess pid=1) INFO 12-04 23:48:08 [startup.py:38]    ▀▀  ▀▀▀▀▀ ▀▀▀▀▀ ▀     ▀
+(MainProcess pid=1) INFO 12-04 23:48:08 [startup.py:38] 
+(MainProcess pid=1) INFO 12-04 23:48:08 [startup.py:96] non-default args: {'model_tag': '/models/model', 'api_server_count': 1, 'enable_auto_tool_choice': True, 'tool_call_parser': 'qwen4', 'enable_prompt_tokens_details': True, 'model': '/models/model', 'trust_remote_code': True, 'max_model_len': 262144, 'served_model_name': ['qwen4-35b-a3b-w4a16'], 'reasoning_parser': 'qwen4', 'tensor_parallel_size': 2, 'disable_custom_all_reduce': True, 'gpu_memory_utilization': 0.94, 'enable_prefix_caching': True, 'language_model_only': True, 'max_num_batched_tokens': 8192, 'max_num_seqs': 8, 'speculative_config': {'method': 'dflash', 'model': '/models/qwen4-dflash2', 'num_speculative_tokens': 7}}
+(MainProcess pid=1) WARNING 12-04 23:48:08 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_CE_ALLREDUCE
+(MainProcess pid=1) WARNING 12-04 23:48:08 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_HOST_ALLREDUCE
+(MainProcess pid=1) WARNING 12-04 23:48:08 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_CE_ALLREDUCE_MAX_BYTES
+(MainProcess pid=1) WARNING 12-04 23:48:08 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_HOST_ALLREDUCE_DIR
+(MainProcess pid=1) WARNING 12-04 23:48:08 [interface.py:1691] Unknown vLLM environment variable detected: VLLM_CE_ALLREDUCE_PIECES
+(MainProcess pid=1) INFO 12-04 23:48:08 [model.py:789] Resolved architecture: Qwen4MoeForConditionalGeneration
+(MainProcess pid=1) INFO 12-04 23:48:08 [model.py:846] Defaulting to tokenizer_mode='qwen4' for Qwen4MoeForConditionalGeneration
+(MainProcess pid=1) INFO 12-04 23:48:08 [model.py:2407] Using max model len 262144
+(MainProcess pid=1) WARNING 12-04 23:48:09 [registry.py:295] Using a slow tokenizer. This might cause a significant slowdown. Consider using a fast tokenizer instead.
+(MainProcess pid=1) INFO 12-04 23:48:09 [model.py:1043] All limits of multimodal modalities supported by the model are set to 0, running in text-only mode.
+(MainProcess pid=1) INFO 12-04 23:48:09 [model.py:1100] Disabled mm_prefix attention mode because multimodal inputs are configuration-disabled. Attention backends without mm_prefix support may now be selected.
+[transformers] Unrecognized keys in `rope_parameters` for 'rope_type'='default': {'use_fope'}
+[transformers] Unrecognized keys in `rope_parameters` for 'rope_type'='default': {'use_fope'}
+[transformers] Unrecognized keys in `rope_parameters` for 'rope_type'='default': {'use_fope'}
+(MainProcess pid=1) INFO 12-04 23:48:09 [model.py:789] Resolved architecture: DFlash2DraftModel
+(MainProcess pid=1) INFO 12-04 23:48:09 [model.py:2407] Using max model len 1048576
+(MainProcess pid=1) INFO 12-04 23:48:09 [speculative.py:1628] Overriding draft model max model len from 1048576 to 262144
+(MainProcess pid=1) INFO 12-04 23:48:09 [scheduler.py:394] Chunked prefill is enabled with max_num_batched_tokens=8192.
+(MainProcess pid=1) INFO 12-04 23:48:09 [vllm.py:1587] Resolved Engram configuration: EngramConfig(cpu_offload=True, disk_offload=False, embedding_across_dp=False, dp_shared_memory=False, use_thp=False, peer_group_size=0, peer_group_transport='nvlink', peer_group_fetch='sync', peer_group_rdma_inflight=8, peer_group_thp_dir=None, peer_group_store=None)
+(MainProcess pid=1) INFO 12-04 23:48:09 [vllm.py:924] Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH=1. Set VLLM_USE_BREAKABLE_CUDAGRAPH=0 to opt out.
+(MainProcess pid=1) INFO 12-04 23:48:09 [kernel.py:573] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+(MainProcess pid=1) INFO 12-04 23:48:09 [compilation.py:446] Enabled custom fusions: norm_quant, act_quant
+(MainProcess pid=1) INFO 12-04 23:48:09 [numa_utils.py:575] Automatic NUMA binding unavailable on this host; starting unbound. Enable debug logging for the skip reason.
+(MainProcess pid=1) INFO 12-04 23:48:09 [utils.py:464] Launching Rust frontend: /usr/local/lib/python3.14/dist-packages/vllm/vllm-rs frontend --listen-fd 16 --input-listener-fd 17 --output-listener-fd 18 --engine-start-index 0 --engine-count 1 --data-parallel-size 1 --args-json {"disable_custom_all_reduce": true, "enable_auto_tool_choice": true, "enable_prefix_caching": true, "enable_prompt_tokens_details": true, "engine_ready_timeout_secs": 600, "eplb_config": {"communicator": null, "draft_num_redundant_experts": null, "enable_migration_batching": false, "log_balancedness": false, "log_balancedness_interval": 1, "num_redundant_experts": 0, "policy": null, "step_interval": 3000, "use_async": true, "window_size": 1000}, "gpu_memory_utilization": 0.94, "http_timeout_keep_alive": 5, "language_model_only": true, "logging_config": {"formatter": "text", "log_level": "INFO"}, "max_model_len": 262144, "max_num_batched_tokens": 8192, "max_num_seqs": 8, "model": "/models/model", "model_tag": "/models/model", "reasoning_parser": "qwen4", "served_model_name": ["qwen4-35b-a3b-w4a16"], "speculative_config": {"method": "dflash", "model": "/models/qwen4-dflash2", "num_speculative_tokens": 7}, "structured_outputs_config": {"backend": "auto", "disable_additional_properties": false, "disable_any_whitespace": false, "enable_in_reasoning": false, "reasoning_parser": "qwen4", "reasoning_parser_plugin": ""}, "tensor_parallel_size": 2, "tool_call_parser": "qwen4", "trust_remote_code": true}
+[0;36m(RustFrontend pid=106)[0m [33mWARNING[0m [90m12-04 23:48:09[0m [90m[unsupported.rs:64][0m argument 'enable_auto_tool_choice' currently has no effect in Rust frontend, ignoring
+[0;36m(RustFrontend pid=106)[0m [32mINFO[0m [90m12-04 23:48:09[0m [90m[tiktoken.rs:284][0m loading tokenizer with riptoken (BPE file) [3mpath[0m[2m=[0m/models/model/tiktoken.model
+[0;36m(RustFrontend pid=106)[0m [32mINFO[0m [90m12-04 23:48:09[0m [90m[hf/mod.rs:84][0m loaded text backend with Hugging Face model files [3mmodel_id[0m[2m=[0m"/models/model"
+[0;36m(RustFrontend pid=106)[0m [32mINFO[0m [90m12-04 23:48:09[0m [90m[parsers.rs:155][0m using tool parser [3mparser_name[0m[2m=[0m"qwen4"
+[0;36m(RustFrontend pid=106)[0m [32mINFO[0m [90m12-04 23:48:09[0m [90m[parsers.rs:177][0m using reasoning parser [3mparser_name[0m[2m=[0m"qwen4"
+[0;36m(RustFrontend pid=106)[0m [32mINFO[0m [90m12-04 23:48:09[0m [90m[hf.rs:152][0m loaded chat backend with Hugging Face model files [3mmodel_id[0m[2m=[0m"/models/model" [3mmodel_type[0m[2m=[0m"qwen4_moe" [3mrenderer[0m[2m=[0mqwen4
+[0;36m(RustFrontend pid=106)[0m [32mINFO[0m [90m12-04 23:48:09[0m [90m[server/src/lib.rs:239][0m resolved coordinator mode [3mengine_count[0m[2m=[0m1 [3mmodel_is_moe[0m[2m=[0mtrue [3mcoordinator_mode[0m[2m=[0mNone
+(EngineCore pid=105) INFO 12-04 23:48:12 [core.py:156] Initializing a V1 LLM engine (v0.1.dev26393+gf247de72b) with config: model='/models/model', speculative_config=SpeculativeConfig(method='dflash', model='/models/qwen4-dflash2', num_spec_tokens=7), tokenizer='/models/model', skip_tokenizer_init=False, tokenizer_mode=qwen4, revision=None, tokenizer_revision=None, trust_remote_code=True, dtype=torch.bfloat16, max_seq_len=262144, download_dir=None, load_format=auto, tensor_parallel_size=2, pipeline_parallel_size=1, data_parallel_size=1, decode_context_parallel_size=1, dcp_comm_backend=ag_rs, disable_custom_all_reduce=True, quantization=compressed-tensors, quantization_config=None, enforce_eager=False, aux_output_config=AuxOutputConfig(enable_return_routed_experts=False, max_bytes=None), kv_cache_dtype=auto, device_config=cuda, structured_outputs_config=StructuredOutputsConfig(backend='auto', disable_any_whitespace=False, disable_additional_properties=False, reasoning_parser='qwen4', reasoning_parser_plugin='', enable_in_reasoning=False), observability_config=ObservabilityConfig(show_hidden_metrics_for_version=None, otlp_traces_endpoint=None, collect_detailed_traces=None, per_request_spec_decode_metrics='none', kv_cache_metrics=False, kv_cache_metrics_sample=0.01, custom_histogram_buckets=None, cudagraph_metrics=False, enable_layerwise_nvtx_tracing=False, enable_mfu_metrics=False, enable_mm_processor_stats=False, enable_logging_iteration_details=False, jit_monitor_mode='warn', jit_monitor_verbose=False), seed=0, served_model_name=qwen4-35b-a3b-w4a16, enable_prefix_caching=True, enable_chunked_prefill=True, pooler_config=None, compilation_config={'mode': <CompilationMode.NONE: 0>, 'debug_dump_path': None, 'cache_dir': '', 'compile_cache_save_format': 'binary', 'backend': 'inductor', 'custom_ops': ['all'], 'ir_enable_torch_wrap': False, 'splitting_ops': [], 'compile_mm_encoder': False, 'cudagraph_mm_encoder': False, 'encoder_cudagraph_token_budgets': [], 'encoder_cudagraph_max_token_budget': 5120, 'encoder_cudagraph_max_vision_items_per_batch': 0, 'encoder_cudagraph_max_frames_per_batch': None, 'cudagraph_decoder_replay': True, 'decoder_replay_cudagraph_capture_sizes': [], 'decoder_replay_trim_threshold': 768, 'compile_sizes': [], 'compile_ranges_endpoints': [8192], 'inductor_compile_config': {'enable_auto_functionalized_v2': False, 'combo_kernels': True, 'benchmark_combo_kernel': True}, 'inductor_passes': {}, 'cudagraph_mode': <CUDAGraphMode.FULL_AND_PIECEWISE: (2, 1)>, 'use_breakable_cudagraph': True, 'cudagraph_num_of_warmups': 1, 'cudagraph_capture_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128], 'prefill_cudagraph_capture_token_sizes': [1, 2, 4, 8, 16, 24, 32, 40, 48, 56, 64, 72, 80, 88, 96, 104, 112, 120, 128], 'max_prefill_cudagraph_capture_tokens': 128, 'decode_cudagraph_capture_request_sizes': [1, 2, 3, 4, 5, 6, 7, 8], 'max_decode_cudagraph_capture_requests': 8, 'max_decode_cudagraph_capture_tokens': None, 'cudagraph_copy_inputs': False, 'cudagraph_specialize_lora': True, 'use_inductor_graph_partition': False, 'pass_config': {'fuse_norm_quant': True, 'fuse_act_quant': True, 'fuse_attn_quant': False, 'fuse_allreduce_rms': False, 'enable_qk_norm_rope_fusion': False, 'fuse_rope_kvcache_cat_mla': False, 'fuse_act_padding': False, 'fuse_qk_norm_rope_kvcache': False}, 'max_cudagraph_capture_size': 128, 'dynamic_shapes_config': {'type': <DynamicShapesType.BACKED: 'backed'>, 'evaluate_guards': False, 'assume_32_bit_indexing': False}, 'local_cache_dir': None, 'fast_moe_cold_start': False, 'static_all_moe_layers': []}, kernel_config=KernelConfig(ir_op_priority=IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native']), enable_flashinfer_autotune=True, enable_flashinfer_mm_encoder_autotune=False, enable_rocm_segmented_attn_autotune=False, enable_rocm_aiter_gemm_warmup=False, enable_cutedsl_warmup=True, enable_jit_warmup=True, monokernel=False, moe_backend='auto', step5_attention_backend='native', sparse_indexer_topk_backend='auto', flashinfer_sparse_mla_kernel='auto', linear_backend='auto', linear_backend_per_quant=None, rdna_hybrid_w4a16_prefill_dequant='disable', b12x_moe_uncompressed_scales=False)
+(EngineCore pid=105) INFO 12-04 23:48:12 [multiproc_executor.py:192] DP group leader: node_rank=0, node_rank_within_dp=0, master_addr=127.0.0.1, mq_connect_ip=172.17.0.2 (local), world_size=2, local_world_size=2
+(Worker pid=176) INFO 12-04 23:48:16 [parallel_state.py:1981] world_size=2 rank=0 local_rank=0 distributed_init_method=file:///tmp/vllm_dist_33b494784fb748069f71ca0bee0213e3 backend=nccl
+(Worker pid=177) INFO 12-04 23:48:16 [parallel_state.py:1981] world_size=2 rank=1 local_rank=1 distributed_init_method=file:///tmp/vllm_dist_33b494784fb748069f71ca0bee0213e3 backend=nccl
+(Worker pid=176) INFO 12-04 23:48:17 [pynccl.py:148] vLLM is using nccl==2.31.2
+(Worker pid=176) WARNING 12-04 23:48:17 [symm_mem.py:71] SymmMemCommunicator: Device capability 8.6 not supported, communicator is not available.
+(Worker pid=177) WARNING 12-04 23:48:17 [symm_mem.py:71] SymmMemCommunicator: Device capability 8.6 not supported, communicator is not available.
+(Worker pid=176) WARNING 12-04 23:48:17 [flashinfer_all_reduce.py:467] FlashInfer All Reduce is disabled because it is not supported for world_size=2.
+(Worker pid=176) INFO 12-04 23:48:17 [cuda_communicator.py:555] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'tp:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker pid=177) WARNING 12-04 23:48:17 [flashinfer_all_reduce.py:467] FlashInfer All Reduce is disabled because it is not supported for world_size=2.
+(Worker pid=176) INFO 12-04 23:48:17 [cuda_communicator.py:77] Host-memory TP2 all-reduce enabled (max 262144 bytes, 4 CTAs)
+(Worker pid=177) INFO 12-04 23:48:17 [cuda_communicator.py:77] Host-memory TP2 all-reduce enabled (max 262144 bytes, 4 CTAs)
+(Worker pid=176) INFO 12-04 23:48:17 [cuda_communicator.py:77] Host-memory TP2 all-gather enabled (max 524288 bytes, 4 CTAs)
+(Worker pid=177) INFO 12-04 23:48:17 [cuda_communicator.py:77] Host-memory TP2 all-gather enabled (max 524288 bytes, 4 CTAs)
+(Worker pid=176) INFO 12-04 23:48:17 [cuda_communicator.py:142] Copy-engine TP2 all-reduce enabled (262145..67108864 bytes, 10 pieces)
+(Worker pid=177) INFO 12-04 23:48:17 [cuda_communicator.py:142] Copy-engine TP2 all-reduce enabled (262145..67108864 bytes, 10 pieces)
+(Worker pid=176) INFO 12-04 23:48:17 [cuda_communicator.py:555] Using ['PYNCCL'] all-reduce backends (in dispatch order) for group 'ep:0' out of potential backends: ['FLASHINFER_PCIE_IPC', 'FLASHINFER', 'NCCL_SYMM_MEM', 'QUICK_REDUCE', 'AITER_CUSTOM', 'CUSTOM', 'SYMM_MEM', 'PYNCCL'].
+(Worker pid=176) INFO 12-04 23:48:17 [parallel_state.py:2465] rank 0 in world size 2 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 0, ETP rank 0, EP rank 0, EPLB rank N/A
+(Worker pid=177) INFO 12-04 23:48:18 [cuda.py:240] NVIDIA Confidential Computing not detected via NVML
+(Worker pid=176) INFO 12-04 23:48:18 [cuda.py:240] NVIDIA Confidential Computing not detected via NVML
+(Worker_TP0 pid=176) INFO 12-04 23:48:18 [model_runner.py:422] Loading model from scratch...
+(Worker_TP0 pid=176) INFO 12-04 23:48:18 [qwen_gdn_linear_attn.py:483] Using Triton/FLA GDN prefill kernel (requested=auto, head_k_dim=128).
+(Worker_TP0 pid=176) INFO 12-04 23:48:18 [qwen_gdn_linear_attn.py:1021] GDN spec decode kernel: cuda
+(Worker_TP0 pid=176) INFO 12-04 23:48:18 [compressed_tensors_moe.py:139] Using CompressedTensorsWNA16MoEMethod
+(Worker_TP1 pid=177) INFO 12-04 23:48:20 [ngram_embedding.py:492] Initialized PLE embedding language_model.model.layers.1.ple.ple_embedding.ngram_embedding: quantization_config=CompressedTensorsConfig, quantization_method=Qwen4ExpPLEFp8EmbeddingMethod, weight_dtype=torch.float8_e4m3fn, weight_device=cpu, pinned=True
+(Worker_TP0 pid=176) INFO 12-04 23:48:20 [ngram_embedding.py:492] Initialized PLE embedding language_model.model.layers.1.ple.ple_embedding.ngram_embedding: quantization_config=CompressedTensorsConfig, quantization_method=Qwen4ExpPLEFp8EmbeddingMethod, weight_dtype=torch.float8_e4m3fn, weight_device=cpu, pinned=True
+(Worker_TP1 pid=177) WARNING 12-04 23:48:21 [low_latency_gemm.py:627] sm86 skinny GEMM enabled on 40 modules, W8A16 (gdn,hc,mtpfc,qsa,shared) on 352 modules of Qwen4ExpForCausalLM
+(Worker_TP0 pid=176) WARNING 12-04 23:48:21 [low_latency_gemm.py:627] sm86 skinny GEMM enabled on 40 modules, W8A16 (gdn,hc,mtpfc,qsa,shared) on 352 modules of Qwen4ExpForCausalLM
+(Worker_TP0 pid=176) INFO 12-04 23:48:21 [base_loader.py:149] Initializing model took 2.771993 seconds
+(Worker_TP0 pid=176) INFO 12-04 23:48:21 [weight_utils.py:1090] Filesystem type for checkpoints: BTRFS. Checkpoint size: 42.58 GiB. Available RAM: 15.06 GiB.
+(Worker_TP0 pid=176) INFO 12-04 23:48:21 [weight_utils.py:1120] Auto-prefetch is disabled because the filesystem (BTRFS) is not a recognized network FS (NFS/Lustre) and the checkpoint size (42.58 GiB) exceeds 90% of available RAM (15.06 GiB).
+Loading safetensors checkpoint shards:   0% Completed | 0/34 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards:   3% Completed | 1/34 [00:00<00:08,  4.05it/s]
+Loading safetensors checkpoint shards:   6% Completed | 2/34 [00:00<00:11,  2.71it/s]
+Loading safetensors checkpoint shards:   9% Completed | 3/34 [00:01<00:15,  1.97it/s]
+Loading safetensors checkpoint shards:  12% Completed | 4/34 [00:01<00:16,  1.86it/s]
+Loading safetensors checkpoint shards:  15% Completed | 5/34 [00:02<00:18,  1.55it/s]
+Loading safetensors checkpoint shards:  18% Completed | 6/34 [00:04<00:27,  1.01it/s]
+Loading safetensors checkpoint shards:  29% Completed | 10/34 [00:04<00:08,  2.79it/s]
+Loading safetensors checkpoint shards:  35% Completed | 12/34 [00:05<00:07,  2.96it/s]
+Loading safetensors checkpoint shards:  38% Completed | 13/34 [00:05<00:08,  2.49it/s]
+Loading safetensors checkpoint shards:  41% Completed | 14/34 [00:06<00:08,  2.36it/s]
+Loading safetensors checkpoint shards:  44% Completed | 15/34 [00:06<00:07,  2.38it/s]
+Loading safetensors checkpoint shards:  47% Completed | 16/34 [00:07<00:07,  2.29it/s]
+Loading safetensors checkpoint shards:  50% Completed | 17/34 [00:07<00:07,  2.32it/s]
+Loading safetensors checkpoint shards:  53% Completed | 18/34 [00:08<00:06,  2.29it/s]
+Loading safetensors checkpoint shards:  56% Completed | 19/34 [00:08<00:07,  2.01it/s]
+Loading safetensors checkpoint shards:  59% Completed | 20/34 [00:09<00:07,  1.85it/s]
+Loading safetensors checkpoint shards:  62% Completed | 21/34 [00:09<00:07,  1.83it/s]
+Loading safetensors checkpoint shards:  65% Completed | 22/34 [00:10<00:06,  1.78it/s]
+Loading safetensors checkpoint shards:  68% Completed | 23/34 [00:11<00:06,  1.66it/s]
+Loading safetensors checkpoint shards:  71% Completed | 24/34 [00:11<00:06,  1.58it/s]
+Loading safetensors checkpoint shards:  74% Completed | 25/34 [00:12<00:05,  1.52it/s]
+Loading safetensors checkpoint shards:  76% Completed | 26/34 [00:13<00:05,  1.49it/s]
+Loading safetensors checkpoint shards:  79% Completed | 27/34 [00:14<00:04,  1.50it/s]
+Loading safetensors checkpoint shards:  82% Completed | 28/34 [00:14<00:04,  1.47it/s]
+Loading safetensors checkpoint shards:  85% Completed | 29/34 [00:15<00:03,  1.47it/s]
+Loading safetensors checkpoint shards:  88% Completed | 30/34 [00:16<00:02,  1.52it/s]
+Loading safetensors checkpoint shards:  91% Completed | 31/34 [00:16<00:01,  1.65it/s]
+Loading safetensors checkpoint shards:  94% Completed | 32/34 [00:17<00:01,  1.67it/s]
+Loading safetensors checkpoint shards:  97% Completed | 33/34 [00:18<00:00,  1.37it/s]
+Loading safetensors checkpoint shards: 100% Completed | 34/34 [00:18<00:00,  1.44it/s]
+Loading safetensors checkpoint shards: 100% Completed | 34/34 [00:18<00:00,  1.81it/s]
+
+(Worker_TP0 pid=176) INFO 12-04 23:48:39 [default_loader.py:570] Loading weights took 18.78 seconds
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [base.py:314] Using MoEPrepareAndFinalizeNoDPEPModular
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418] Backends selected for Qwen4ExpForConditionalGeneration (/models/model):
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   layer     | count | backend                        | modules
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   attention |    30 | GDN_ATTN                       | language_model.model.layers.[0-38 (30)].linear_attn
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   attention |     1 | PLE_SHORT_CONV_ATTN            | language_model.model.layers.[1].ple
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   attention |    10 | QWEN4_EXP_QSA_TRITON           | language_model.model.layers.[3-39 (10)].self_attn
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   attention |    20 | QWEN4_EXP_QSA_INDEXER          | language_model.model.layers.[3-39 (10)].self_attn.indexer.{raw_key_cache,compressed_key_cache}
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   linear    |    73 | unquantized [w=bfloat16]       | language_model.model.embed_tokens, language_model.model.layers.[0-38 (30)].linear_attn.conv1d, language_model.model.layers.[0-39].mlp.shared_expert_gate, language_model.model.layers.[1].ple.kv_proj, language_model.lm_head
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   linear    |   352 | Qwen4ExpW8LinearMethod         | language_model.model.layers.[0-38 (30)].linear_attn.{in_proj_qkvz,in_proj_ba,out_proj}, language_model.model.layers.[0-39].mlp.shared_expert.{gate_up_proj,down_proj}, language_model.model.layers.[0-39].attn_hyper_connection.{input_mix_weight_down_block_inject,input_mix_weight_up}, language_model.model.layers.[0-39].mlp_hyper_connection.{input_mix_weight_down_block_inject,input_mix_weight_up}, language_model.model.layers.[3-39 (10)].self_attn.{qkv_proj,o_proj}, language_model.model.hyper_connection_mixer.{input_mix_weight_down,input_mix_weight_up}
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   linear    |    40 | Qwen4ExpLowLatencyLinearMethod | language_model.model.layers.[0-39].mlp.gate
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   linear    |     1 | Qwen4ExpPLEFp8EmbeddingMethod  | language_model.model.layers.[1].ple.ple_embedding.ngram_embedding
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [utils.py:418]   moe       |    40 | MarlinExperts [w=int4, a=none] | language_model.model.layers.[0-39].mlp.experts.routed_experts
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [eagle3_utils.py:30] Using Eagle3 auxiliary layers from config: (20, 24, 28, 32, 36)
+(Worker_TP1 pid=177) INFO 12-04 23:48:40 [eagle3_utils.py:30] Using Eagle3 auxiliary layers from config: (20, 24, 28, 32, 36)
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [vllm.py:1587] Resolved Engram configuration: EngramConfig(cpu_offload=True, disk_offload=False, embedding_across_dp=False, dp_shared_memory=False, use_thp=False, peer_group_size=0, peer_group_transport='nvlink', peer_group_fetch='sync', peer_group_rdma_inflight=8, peer_group_thp_dir=None, peer_group_store=None)
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [vllm.py:924] Auto-enabling VLLM_USE_BREAKABLE_CUDAGRAPH=1. Set VLLM_USE_BREAKABLE_CUDAGRAPH=0 to opt out.
+(Worker_TP1 pid=177) INFO 12-04 23:48:40 [kernel.py:573] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [kernel.py:573] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['vllm_c', 'native'], fused_add_rms_norm=['vllm_c', 'native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [compilation.py:446] Enabled custom fusions: norm_quant, act_quant
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [flash_attn.py:1201] Using FlashAttention version 2
+(Worker_TP0 pid=176) WARNING 12-04 23:48:40 [qwen3_dflash2.py:660] DFlash2 draft body W8: int8 W8A16 on 27 linear modules
+(Worker_TP1 pid=177) WARNING 12-04 23:48:40 [qwen3_dflash2.py:660] DFlash2 draft body W8: int8 W8A16 on 27 linear modules
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [base_loader.py:149] Initializing model took 0.065862 seconds
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [weight_utils.py:1090] Filesystem type for checkpoints: BTRFS. Checkpoint size: 0.74 GiB. Available RAM: 18.35 GiB.
+(Worker_TP0 pid=176) INFO 12-04 23:48:40 [weight_utils.py:1113] Auto-prefetch is disabled because the filesystem (BTRFS) is not a recognized network FS (NFS/Lustre). If you want to force prefetching, start vLLM with --safetensors-load-strategy=prefetch.
+Loading safetensors checkpoint shards:   0% Completed | 0/1 [00:00<?, ?it/s]
+Loading safetensors checkpoint shards: 100% Completed | 1/1 [00:00<00:00, 19.21it/s]
+
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [default_loader.py:570] Loading weights took 0.23 seconds
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [utils.py:418] Backends selected for DFlash2Qwen3ForCausalLM (/models/qwen4-dflash2):
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [utils.py:418]   layer     | count | backend                  | modules
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [utils.py:418]   attention |     5 | FLASH_ATTN               | model.layers.[0-4].self_attn.attn
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [utils.py:418]   linear    |     7 | unquantized [w=bfloat16] | model.layers.[0-4].self_attn.qkv_proj, model.embed_tokens, lm_head
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [utils.py:418]   linear    |    27 | Qwen4ExpW8LinearMethod   | model.layers.[0-4].self_attn.o_proj, model.layers.[0-4].mlp.{gate_up_proj,down_proj}, model.layers.[0-4].attention_conv.kernel_projection, model.layers.[0-4].mlp_conv.kernel_projection, model.fc, model.candidate_selector.hidden_projection
+(Worker_TP1 pid=177) INFO 12-04 23:48:41 [model_runner.py:462] Model loading took 11.26 GiB memory and 22.905125 seconds
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [model_runner.py:462] Model loading took 11.26 GiB memory and 22.916093 seconds
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [topk_topp_sampler.py:132] Using FlashInfer for top-p & top-k sampling.
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [torch_utils.py:302] Reducing Torch threads from 8 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [interface.py:1195] Setting attention block size to 1152 tokens to ensure that attention page size is >= mamba page size.
+(Worker_TP0 pid=176) INFO 12-04 23:48:41 [interface.py:1222] Padding mamba page size by 4.35% to ensure that mamba page size and attention page size are exactly equal.
+(Worker_TP1 pid=177) INFO 12-04 23:48:41 [interface.py:1195] Setting attention block size to 1152 tokens to ensure that attention page size is >= mamba page size.
+(Worker_TP1 pid=177) INFO 12-04 23:48:41 [interface.py:1222] Padding mamba page size by 4.35% to ensure that mamba page size and attention page size are exactly equal.
+(EngineCore pid=105) INFO 12-04 23:48:41 [torch_utils.py:302] Reducing Torch threads from 8 to 1 for serving. Set OMP_NUM_THREADS in the external environment to override.
+(EngineCore pid=105) INFO 12-04 23:48:42 [utils.py:428] Using BLNHC KV cache layout.
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] WorkerProc hit an exception.
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] Traceback (most recent call last):
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 1214, in _execute_worker_rpc
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     output = func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu_worker.py", line 799, in determine_available_memory
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1117, in profile_run
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     hidden_states, sample_hidden_states = self._dummy_run(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                           ~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         self.max_num_tokens,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<2 lines>...
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         randomize_inputs=randomize_inputs,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/eplb_utils.py", line 58, in wrapper
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     result = fn(self, *args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1038, in _dummy_run
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.speculator.propose(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         input_batch=input_batch,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<18 lines>...
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         is_profile=is_profile,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py", line 545, in propose
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self._generate_draft(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         num_reqs,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<4 lines>...
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         cudagraph_runtime_mode=CUDAGraphMode.NONE,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 230, in _generate_draft
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, scores = self._prepare_candidates(model_output, num_reqs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                             ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 256, in _prepare_candidates
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, unary_logits = self.model.compute_candidates(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         hidden_states.flatten(0, 1)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 572, in compute_candidates
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     dv = _draft_vocab_topk(self, hidden_states)  # [draft-vocab] opt-in, see below
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 677, in _draft_vocab_topk
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     res = _dv.topk_ids(model, hidden_states, lp.org_vocab_size, "DFlash2", model.model.candidate_selector.top_k, _topk)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 134, in topk_ids
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st, loc = _local(model, hidden_states, vocab, what)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]               ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 108, in _local
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st = state(model, vocab, what)  # build on the first (eager) call whatever its shape, so graphs capture this path
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 55, in state
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     keep.add(int(order[nxt]))
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                  ~~~~~^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] IndexError: index 131072 is out of bounds for axis 0 with size 131072
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] Traceback (most recent call last):
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 1214, in _execute_worker_rpc
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     output = func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu_worker.py", line 799, in determine_available_memory
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1117, in profile_run
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     hidden_states, sample_hidden_states = self._dummy_run(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                           ~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         self.max_num_tokens,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<2 lines>...
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         randomize_inputs=randomize_inputs,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/eplb_utils.py", line 58, in wrapper
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     result = fn(self, *args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1038, in _dummy_run
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.speculator.propose(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         input_batch=input_batch,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<18 lines>...
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         is_profile=is_profile,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py", line 545, in propose
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self._generate_draft(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         num_reqs,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<4 lines>...
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         cudagraph_runtime_mode=CUDAGraphMode.NONE,
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 230, in _generate_draft
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, scores = self._prepare_candidates(model_output, num_reqs)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                             ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 256, in _prepare_candidates
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, unary_logits = self.model.compute_candidates(
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         hidden_states.flatten(0, 1)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 572, in compute_candidates
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     dv = _draft_vocab_topk(self, hidden_states)  # [draft-vocab] opt-in, see below
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 677, in _draft_vocab_topk
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     res = _dv.topk_ids(model, hidden_states, lp.org_vocab_size, "DFlash2", model.model.candidate_selector.top_k, _topk)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 134, in topk_ids
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st, loc = _local(model, hidden_states, vocab, what)
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]               ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 108, in _local
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st = state(model, vocab, what)  # build on the first (eager) call whatever its shape, so graphs capture this path
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 55, in state
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     keep.add(int(order[nxt]))
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                  ~~~~~^^^^^
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] IndexError: index 131072 is out of bounds for axis 0 with size 131072
+(Worker_TP1 pid=177) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] 
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] WorkerProc hit an exception.
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] Traceback (most recent call last):
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 1214, in _execute_worker_rpc
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     output = func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu_worker.py", line 799, in determine_available_memory
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1117, in profile_run
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     hidden_states, sample_hidden_states = self._dummy_run(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                           ~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         self.max_num_tokens,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<2 lines>...
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         randomize_inputs=randomize_inputs,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/eplb_utils.py", line 58, in wrapper
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     result = fn(self, *args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1038, in _dummy_run
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.speculator.propose(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         input_batch=input_batch,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<18 lines>...
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         is_profile=is_profile,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py", line 545, in propose
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self._generate_draft(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         num_reqs,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<4 lines>...
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         cudagraph_runtime_mode=CUDAGraphMode.NONE,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 230, in _generate_draft
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, scores = self._prepare_candidates(model_output, num_reqs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                             ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 256, in _prepare_candidates
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, unary_logits = self.model.compute_candidates(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         hidden_states.flatten(0, 1)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 572, in compute_candidates
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     dv = _draft_vocab_topk(self, hidden_states)  # [draft-vocab] opt-in, see below
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 677, in _draft_vocab_topk
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     res = _dv.topk_ids(model, hidden_states, lp.org_vocab_size, "DFlash2", model.model.candidate_selector.top_k, _topk)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 134, in topk_ids
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st, loc = _local(model, hidden_states, vocab, what)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]               ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 108, in _local
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st = state(model, vocab, what)  # build on the first (eager) call whatever its shape, so graphs capture this path
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 55, in state
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     keep.add(int(order[nxt]))
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                  ~~~~~^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] IndexError: index 131072 is out of bounds for axis 0 with size 131072
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] Traceback (most recent call last):
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 1214, in _execute_worker_rpc
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     output = func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu_worker.py", line 799, in determine_available_memory
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1117, in profile_run
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     hidden_states, sample_hidden_states = self._dummy_run(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                           ~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         self.max_num_tokens,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<2 lines>...
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         randomize_inputs=randomize_inputs,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/eplb_utils.py", line 58, in wrapper
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     result = fn(self, *args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/model_runner.py", line 1038, in _dummy_run
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self.speculator.propose(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         input_batch=input_batch,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<18 lines>...
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         is_profile=is_profile,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/torch/utils/_contextlib.py", line 124, in decorate_context
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     return func(*args, **kwargs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash/speculator.py", line 545, in propose
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     self._generate_draft(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         num_reqs,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ...<4 lines>...
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         cudagraph_runtime_mode=CUDAGraphMode.NONE,
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 230, in _generate_draft
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, scores = self._prepare_candidates(model_output, num_reqs)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                             ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/worker/gpu/spec_decode/dflash2/speculator.py", line 256, in _prepare_candidates
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     candidate_ids, unary_logits = self.model.compute_candidates(
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                                   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         hidden_states.flatten(0, 1)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     )
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     ^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 572, in compute_candidates
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     dv = _draft_vocab_topk(self, hidden_states)  # [draft-vocab] opt-in, see below
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/usr/local/lib/python3.14/dist-packages/vllm/model_executor/models/qwen3_dflash2.py", line 677, in _draft_vocab_topk
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     res = _dv.topk_ids(model, hidden_states, lp.org_vocab_size, "DFlash2", model.model.candidate_selector.top_k, _topk)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 134, in topk_ids
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st, loc = _local(model, hidden_states, vocab, what)
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]               ~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 108, in _local
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     st = state(model, vocab, what)  # build on the first (eager) call whatever its shape, so graphs capture this path
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]   File "/draftw8/draft_vocab.py", line 55, in state
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]     keep.add(int(order[nxt]))
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226]                  ~~~~~^^^^^
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] IndexError: index 131072 is out of bounds for axis 0 with size 131072
+(Worker_TP0 pid=176) ERROR 12-04 23:48:43 [multiproc_executor.py:1226] 
+(Worker_TP0 pid=176) INFO 12-04 23:48:43 [multiproc_executor.py:979] Parent process exited, terminating worker queues
+(EngineCore pid=105) INFO 12-04 23:48:43 [multiproc_executor.py:615] [shutdown] Executor: waiting for worker exit count=2
+(EngineCore pid=105) WARNING 12-04 23:48:48 [multiproc_executor.py:627] [shutdown] Executor: workers still running after grace period; sending SIGTERM count=2
+Process EngineCore:
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796] EngineCore failed to start.
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796] Traceback (most recent call last):
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1767, in run_engine_core
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     return func(*args, **kwargs)
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1431, in __init__
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     super().__init__(
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     ~~~~~~~~~~~~~~~~^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]         vllm_config,
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]         ^^^^^^^^^^^^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     ...<3 lines>...
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]         internal_dp_balancing,
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]         ^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     )
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     ^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 181, in __init__
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     kv_cache_config = self._initialize_kv_caches(vllm_config)
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     return func(*args, **kwargs)
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 342, in _initialize_kv_caches
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     available_gpu_memory = self.model_executor.determine_available_memory()
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/abstract.py", line 196, in determine_available_memory
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     return self.collective_rpc("determine_available_memory")
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]            ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 591, in collective_rpc
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     return future if non_block else future.result()
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]                                     ~~~~~~~~~~~~~^^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 122, in result
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     return super().result()
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]            ~~~~~~~~~~~~~~^^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/lib/python3.14/concurrent/futures/_base.py", line 447, in result
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     return self.__get_result()
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]            ~~~~~~~~~~~~~~~~~^^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/lib/python3.14/concurrent/futures/_base.py", line 396, in __get_result
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     raise self._exception
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 142, in _wait_for_response
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     response = self.aggregate(self.get_response())
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]                               ~~~~~~~~~~~~~~~~~^^
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]   File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 550, in get_response
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     raise RuntimeError(
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     ...<2 lines>...
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796]     )
+(EngineCore pid=105) ERROR 12-04 23:48:49 [core.py:1796] RuntimeError: Worker failed with error 'index 131072 is out of bounds for axis 0 with size 131072', please check the stack trace above for the root cause
+Traceback (most recent call last):
+  File "/usr/lib/python3.14/multiprocessing/process.py", line 320, in _bootstrap
+    self.run()
+    ~~~~~~~~^^
+  File "/usr/lib/python3.14/multiprocessing/process.py", line 108, in run
+    self._target(*self._args, **self._kwargs)
+    ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1800, in run_engine_core
+    raise e
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1767, in run_engine_core
+    engine_core = EngineCoreProc(*args, engine_index=dp_rank, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+    return func(*args, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 1431, in __init__
+    super().__init__(
+    ~~~~~~~~~~~~~~~~^
+        vllm_config,
+        ^^^^^^^^^^^^
+    ...<3 lines>...
+        internal_dp_balancing,
+        ^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 181, in __init__
+    kv_cache_config = self._initialize_kv_caches(vllm_config)
+  File "/usr/local/lib/python3.14/dist-packages/vllm/tracing/otel.py", line 175, in sync_wrapper
+    return func(*args, **kwargs)
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/core.py", line 342, in _initialize_kv_caches
+    available_gpu_memory = self.model_executor.determine_available_memory()
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/abstract.py", line 196, in determine_available_memory
+    return self.collective_rpc("determine_available_memory")
+           ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 591, in collective_rpc
+    return future if non_block else future.result()
+                                    ~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 122, in result
+    return super().result()
+           ~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/concurrent/futures/_base.py", line 447, in result
+    return self.__get_result()
+           ~~~~~~~~~~~~~~~~~^^
+  File "/usr/lib/python3.14/concurrent/futures/_base.py", line 396, in __get_result
+    raise self._exception
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 142, in _wait_for_response
+    response = self.aggregate(self.get_response())
+                              ~~~~~~~~~~~~~~~~~^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/executor/multiproc_executor.py", line 550, in get_response
+    raise RuntimeError(
+    ...<2 lines>...
+    )
+RuntimeError: Worker failed with error 'index 131072 is out of bounds for axis 0 with size 131072', please check the stack trace above for the root cause
+Traceback (most recent call last):
+  File "/usr/local/bin/vllm", line 10, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/main.py", line 117, in main
+    args.dispatch_function(args)
+    ~~~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/serve.py", line 153, in cmd
+    run_multi_api_server(args)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/entrypoints/cli/serve.py", line 358, in run_multi_api_server
+    with launch_core_engines(
+         ~~~~~~~~~~~~~~~~~~~^
+        vllm_config, executor_class, collect_stats, addresses
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ) as engine_launch:
+    ^
+  File "/usr/lib/python3.14/contextlib.py", line 148, in __exit__
+    next(self.gen)
+    ~~~~^^^^^^^^^^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1410, in launch_core_engines
+    wait_for_engine_startup(
+    ~~~~~~~~~~~~~~~~~~~~~~~^
+        handshake_socket,
+        ^^^^^^^^^^^^^^^^^
+    ...<4 lines>...
+        launch,
+        ^^^^^^^
+    )
+    ^
+  File "/usr/local/lib/python3.14/dist-packages/vllm/v1/engine/utils.py", line 1494, in wait_for_engine_startup
+    raise RuntimeError(
+    ...<8 lines>...
+    )
+RuntimeError: Engine core initialization failed. See root cause above. Failed core proc(s): {}
+[0;36m(RustFrontend pid=106)[0m [32mINFO[0m [90m12-04 23:48:50[0m [90m[cmd/src/main.rs:78][0m received shutdown signal (SIGTERM), shutting down...

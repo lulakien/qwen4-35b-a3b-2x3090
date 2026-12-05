@@ -1,6 +1,6 @@
 --- ../../ref/vllm-image/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py	2026-12-03 15:37:01.000000000 +0300
-+++ qwen_gdn_linear_attn.py	2026-12-04 18:53:39.922105622 +0300
-@@ -159,9 +159,59 @@
++++ qwen_gdn_linear_attn.py	2026-12-05 02:26:43.978158912 +0300
+@@ -159,9 +159,87 @@
  def fused_mtp_decode_impl() -> Callable[..., torch.Tensor]:
      if current_platform.is_rocm():
          return fused_gdn_decode_post_conv_mtp_triton
@@ -57,6 +57,230 @@
 +    return out
 +
 +
++# [pov-split] Per-part prefill (QWEN4_POV_ATTN_SPLIT=1, driven by the pov overlay's model.py): pov runs one
++# prefill sequence's attention core per token part, so part i's out_proj all-reduce can start while part
++# i+1 still computes. Each part is a chunked prefill of its own, as across scheduler chunks: the conv
++# window carries over in the conv cache, the recurrent state is handed from part to part. Part bounds on
++# the 64-token FLA chunk grid keep the scan's chunk work identical to the unsplit run.
++_POV_PART_META: dict = {}
++
++
++def _pov_part_meta(n: int, device: torch.device):
++    """cu_seqlens, FLA chunk indices and chunk offsets for one n-token sequence, built on the device (no
++    host sync) and cached by length."""
++    key = (n, device)
++    meta = _POV_PART_META.get(key)
++    if meta is None:
++        nc = cdiv(n, FLA_CHUNK_SIZE)
++        i32 = dict(dtype=torch.int32, device=device)
++        idx = torch.arange(nc, **i32)
++        meta = (
++            torch.arange(0, 2 * n, n, **i32),  # [0, n]
++            torch.stack([torch.zeros_like(idx), idx], 1),
++            torch.arange(0, 2 * nc, nc, **i32),  # [0, nc]
++        )
++        if len(_POV_PART_META) > 512:
++            _POV_PART_META.clear()
++        _POV_PART_META[key] = meta
++    return meta
++
++
  def xpu_gdn_kernel_available() -> bool:
      """Whether vllm-xpu-kernels was built with the fused SYCL GDN op."""
      return hasattr(torch.ops._xpu_C, "gdn_attention")
+@@ -709,6 +787,7 @@
+ 
+ @PluggableLayer.register("qwen_gated_delta_net_attention")
+ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
++    _pov_pre = None  # [pov-pre] set by pov's tail, consumed by forward_cuda
+     def get_state_shape(
+         self,
+     ) -> tuple[tuple[int, ...], ...]:
+@@ -1468,7 +1547,11 @@
+         # Part 1: Input Projection
+         # ============================================================
+         qkvz_in = hidden_states if qkvz_input is None else qkvz_input
+-        if self._ba_stream is None:
++        pre = self._pov_pre  # [pov-pre] projections already computed per part by the previous layer's tail
++        if pre is not None and qkvz_input is None and pre[0].shape[0] == num_tokens:
++            self._pov_pre = None
++            mixed_qkvz, ba = pre
++        elif self._ba_stream is None:
+             mixed_qkvz, _ = self.in_proj_qkvz(qkvz_in)
+             ba, _ = self.in_proj_ba(hidden_states)
+         else:
+@@ -1575,6 +1658,174 @@
+         # ============================================================
+         return self._output_projection(core_attn_out, z)
+ 
++    def pov_split_metadata(self, mixed_qkvz: torch.Tensor) -> GDNAttentionMetadata | None:
++        """[pov-split] This step's metadata when its prefill can run per token part, else None: exactly
++        one prefill sequence and nothing else in the batch, no padding rows, the Triton/FLA prefill with
++        the fused prefill conv, and the same norm path forward_cuda would take. `mixed_qkvz` is the
++        (num_tokens, qkvz) projection buffer the parts are row slices of."""
++        md = get_forward_context().attn_metadata
++        md = md.get(self.prefix) if isinstance(md, dict) else None
++        if not isinstance(md, GDNAttentionMetadata):
++            return None
++        if (
++            md.num_prefills != 1
++            or md.num_decodes != 0
++            or md.num_spec_decodes != 0
++            or md.spec_sequence_masks is not None
++            or md.num_actual_tokens != mixed_qkvz.shape[0]
++            or md.prefill_state_indices is None
++            or md.prefill_has_initial_state is None
++            or md.has_initial_state is None
++            or md.non_spec_state_indices_tensor is None
++            or self.gdn_prefill_backend != "triton"
++            or self.gqa_interleaved_layout
++            or self._fused_gdn_gated_rms_norm is not None
++            or self.conv1d.bias is not None
++            or self.activation not in ("silu", "swish")
++            or mixed_qkvz.dtype != torch.bfloat16
++        ):
++            return None
++        if md.checkpoint is not None and (
++            md.checkpoint.offsets is None or len(md.checkpoint.offsets) != 1
++        ):
++            return None
++        qkv_size = (self.key_dim * 2 + self.value_dim) // self.tp_size
++        conv_weights = self.conv1d.weight.view(
++            self.conv1d.weight.size(0), self.conv1d.weight.size(2)
++        )
++        conv_state = (
++            self.kv_cache[0]
++            if is_conv_state_dim_first()
++            else self.kv_cache[0].transpose(-1, -2)
++        )
++        if not gdn_prefill_conv_supported(
++            mixed_qkvz[:, :qkv_size], conv_weights, conv_state, self.head_k_dim,
++            self.head_v_dim,
++        ):
++            return None
++        return md
++
++    def pov_attn_part(
++        self, md: GDNAttentionMetadata, st: dict, a0: int, b0: int
++    ) -> torch.Tensor:
++        """[pov-split] Rows [a0, b0) of the single prefill sequence (parts in order from row 0, bounds
++        multiples of FLA_CHUNK_SIZE): fused conv, chunked scan from the previous part's state (st), gated
++        RMSNorm. Returns the out_proj input; the caller projects it. The last part stores the final
++        recurrent state and the prefix-cache checkpoint like _forward_core."""
++        num_tokens = st["qkvz"].shape[0]
++        mixed_qkvz, ba = st["qkvz"][a0:b0], st["ba"][a0:b0]
++        n = b0 - a0
++        qkv_size = (self.key_dim * 2 + self.value_dim) // self.tp_size
++        mixed_qkv, z = mixed_qkvz.split(
++            [qkv_size, self.value_dim // self.tp_size], dim=-1
++        )
++        b, a = self.split_ba(ba)
++        conv_state = (
++            self.kv_cache[0]
++            if is_conv_state_dim_first()
++            else self.kv_cache[0].transpose(-1, -2)
++        )
++        ssm_state = self.kv_cache[1]
++        conv_weights = self.conv1d.weight.view(
++            self.conv1d.weight.size(0), self.conv1d.weight.size(2)
++        )
++        cu, chunk_indices, chunk_offsets = _pov_part_meta(n, mixed_qkvz.device)
++        if a0 == 0:
++            has_initial_state = md.has_initial_state
++            initial_state = gather_initial_states(
++                ssm_state, md.prefill_state_indices, md.prefill_has_initial_state
++            )
++        else:
++            # the conv window and the recurrent state now hold the previous part's end
++            has_initial_state = st["ones"]
++            initial_state = st["state"]
++        q, k, v, g, beta = gdn_prefill_conv(
++            mixed_qkv,
++            conv_weights,
++            conv_state,
++            query_start_loc=cu,
++            cache_indices=md.non_spec_state_indices_tensor,
++            has_initial_state=has_initial_state,
++            a=a,
++            b=b,
++            A_log=self.A_log,
++            dt_bias=self.dt_bias,
++            num_k_heads=self.num_k_heads // self.tp_size,
++            head_dim=self.head_k_dim,
++            output_g_exp=False,
++            beta_scale=self.beta_scale,
++        )
++        # Prefix-cache checkpoint (the state after c tokens): the kernel stores it for 0 < c < len on the
++        # chunk grid; the part holding c stores it, a checkpoint on a part bound is that part's final state.
++        ckpt = md.checkpoint
++        c = ckpt.offsets[0] if ckpt is not None else 0
++        c_ok = 0 < c < num_tokens and c % FLA_CHUNK_SIZE == 0
++        kw = {}
++        if c_ok and a0 < c < b0:
++            kw = dict(
++                checkpoint_state=st["ckpt"],
++                checkpoint_offsets=ckpt.checkpoint_offsets if a0 == 0
++                else ckpt.checkpoint_offsets - a0,
++            )
++        core_attn_out = torch.empty(
++            (n, self.num_v_heads // self.tp_size, self.head_v_dim),
++            dtype=mixed_qkvz.dtype,
++            device=mixed_qkvz.device,
++        )
++        _, final_state = fla_chunk_gated_delta_rule(
++            q=q.unsqueeze(0),
++            k=k.unsqueeze(0),
++            v=v.unsqueeze(0),
++            g=g.unsqueeze(0),
++            beta=beta.unsqueeze(0),
++            initial_state=initial_state,
++            output_final_state=True,
++            cu_seqlens=cu,
++            chunk_indices=chunk_indices,
++            chunk_offsets=chunk_offsets,
++            use_qk_l2norm_in_kernel=False,
++            core_attn_out=core_attn_out,
++            **kw,
++        )
++        st["state"] = final_state
++        if c_ok and c == b0:
++            st["ckpt"][0].copy_(final_state[0])
++        if b0 == num_tokens:
++            scatter_states(ssm_state, final_state, md.prefill_state_indices)
++            if self.use_replayssm and self._plans_replayssm_decode:
++                self._replayssm_ring_start.index_fill_(
++                    0, md.prefill_state_indices.long(), 0
++                )
++            if ckpt is not None:
++                self._checkpoint_exporter.export(
++                    ckpt,
++                    raw_qkv=st["qkvz"][:, :qkv_size],
++                    conv_state=conv_state,
++                    recurrent_checkpoint=st["ckpt"],
++                    recurrent_state=ssm_state,
++                    cu_seqlens=md.non_spec_query_start_loc,
++                )
++        # norm as forward_cuda: fused-spec-decode builds take the packed path's gated norm (in place)
++        gate = z.reshape(n, -1, self.head_v_dim)
++        if (
++            self.enable_fused_gdn_spec_decode
++            and mixed_qkvz.dtype == torch.bfloat16
++            and self.norm.weight.dtype in (torch.bfloat16, torch.float32)
++        ):
++            self._rms_norm_gated_cuda(core_attn_out, gate, core_attn_out)
++            return core_attn_out.flatten(-2)
++        return self.norm(core_attn_out, gate).flatten(-2)
++
++    def pov_split_init(self, st: dict, md: GDNAttentionMetadata) -> None:
++        """[pov-split] Per-step scratch for pov_attn_part: the True has-initial-state flag for parts
++        after the first, and the checkpoint row (private, so nothing else can reuse it between parts)."""
++        st["ones"] = torch.ones_like(md.has_initial_state[:1])
++        if md.checkpoint is not None:
++            shape, dtype = self._checkpoint_buffer_spec
++            st["ckpt"] = torch.empty(
++                (1, *shape[1:]), dtype=dtype, device=st["qkvz"].device
++            )
++
+     def forward_xpu(
+         self,
+         hidden_states: torch.Tensor,

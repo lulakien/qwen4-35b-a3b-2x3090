@@ -121,12 +121,13 @@ class CopyEngineAllReduce:
     def pieces_for(self, nbytes: int) -> int:
         return max(2, min(self.pieces, -(-nbytes // PIECE_TARGET)))
 
-    def _plan(self, nbytes: int) -> list[tuple[int, int]]:
+    def _plan(self, nbytes: int, target: int = 0) -> list[tuple[int, int]]:
         """(byte offset, nbytes) per piece, 16-byte aligned so the DMAs stay aligned.
 
-        A function of nbytes only, so both ranks always split a collective the same way.
+        A function of nbytes (and the per-kind piece target) only, so both ranks always split a collective the
+        same way.
         """
-        p = self.pieces_for(nbytes)
+        p = max(2, min(self.pieces, -(-nbytes // target))) if target else self.pieces_for(nbytes)
         step = -(-nbytes // p)
         step += -step % 16
         plan = []
@@ -187,6 +188,42 @@ class CopyEngineAllReduce:
         cur.wait_event(recv_done)  # every piece is in out
         out.add_(x)  # fp32 add, rounded once: bit-identical to NCCL's two-rank sum
         cur.wait_event(send_done)  # x may be recycled only after its D2H copies
+        return out
+
+    # -- [ceAG] all-gather (opt-in, VLLM_CE_ALLGATHER=1; also in hostar_ce/cear.py, which this file replaces when
+    # pov is listed): same pieces, slots, counters and call order as all_reduce, but each H2D lands in the peer's
+    # half of the output and this rank's half is a device copy. Pure copies: bit-identical to NCCL's all-gather.
+    # A plain call (finished before it returns), so it only adds order to the SLOTS argument above.
+    gather_min = 0
+    GATHER_PIECE = int(os.environ.get("VLLM_CE_ALLGATHER_PIECE", "0"))  # bytes per gather piece (0: as all_reduce)
+
+    def eligible_gather(self, x: torch.Tensor) -> bool:
+        return (os.environ.get("VLLM_CE_ALLGATHER", "0") == "1" and self.eligible(x)
+                and x.numel() * x.element_size() > self.gather_min)
+
+    def all_gather(self, x: torch.Tensor) -> torch.Tensor:
+        """[2, *x.shape] = (rank 0's x, rank 1's x)."""
+        nbytes = x.numel() * x.element_size()
+        if nbytes > self.cap:
+            raise ValueError(f"ceAG: {nbytes} B tensor exceeds the {self.cap} B cap")
+        out = torch.empty((2,) + tuple(x.shape), dtype=x.dtype, device=x.device)
+        xp, op = x.data_ptr(), out[1 - self.rank].data_ptr()
+        self.begin()
+        for off, nb in self._plan(nbytes, self.GATHER_PIECE):
+            rc = _d2h(ctypes.c_void_p(self._slot(self.rank, off)), xp + off, nb, self._send_ptr)
+            self.sent += 1
+            rc |= _write(self._send_ptr, self.flag_mine, self.sent & 0xFFFFFFFF, 0)
+            assert rc == 0, f"ceAG send failed: {rc}"
+            self.received += 1
+            rc = _wait(self._recv_ptr, self.flag_peer, self.received & 0xFFFFFFFF,
+                       CU_STREAM_WAIT_VALUE_GEQ)
+            rc |= _h2d(op + off, ctypes.c_void_p(self._slot(1 - self.rank, off)), nb,
+                       self._recv_ptr)
+            assert rc == 0, f"ceAG recv failed: {rc}"
+        cur = torch.cuda.current_stream(self.device)
+        out[self.rank].copy_(x)
+        cur.wait_stream(self.recv_stream)
+        self.end()
         return out
 
     def all_reduce(self, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:

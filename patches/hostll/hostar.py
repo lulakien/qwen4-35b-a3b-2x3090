@@ -40,10 +40,27 @@ template <> __device__ __forceinline__ __nv_bfloat16 from_f(float x) { return __
 template <> __device__ __forceinline__ __half from_f(float x) { return __float2half_rn(x); }
 template <> __device__ __forceinline__ float from_f(float x) { return x; }
 
+// [hostpf] L2 prefetch role: CTAs past the all-reduce's own blocks issue one prefetch.global.L2 per 128-byte line
+// of up to two weight ranges (the next HyperConnection mix's int8 weights), so they load while the all-reduce waits
+// on PCIe. Fire-and-forget: no data is read into registers and nothing waits on them; a wrong hint only costs time.
+__device__ __forceinline__ void l2_prefetch_role(int pb, int npb, const char* p0, int64_t n0, const char* p1,
+                                                 int64_t n1) {
+#ifdef HOSTPF_DELAY_NS
+  __nanosleep(HOSTPF_DELAY_NS);  // let the all-reduce's own stores and loads go first
+#endif
+  const int64_t stride = (int64_t)npb * blockDim.x * 128;
+  for (int64_t off = ((int64_t)pb * blockDim.x + threadIdx.x) * 128; off < n0; off += stride)
+    asm volatile("prefetch.global.L2 [%0];" :: "l"(p0 + off));
+  for (int64_t off = ((int64_t)pb * blockDim.x + threadIdx.x) * 128; off < n1; off += stride)
+    asm volatile("prefetch.global.L2 [%0];" :: "l"(p1 + off));
+}
+
 template <typename T>
 __global__ void hostar_kernel(const T* inp, T* outp, int64_t n, char* host,
-                              int64_t cap, int rank, unsigned* seq) {
-  const int b = blockIdx.x, nb = gridDim.x;
+                              int64_t cap, int rank, unsigned* seq, int nb, const char* pf0, int64_t pfn0,
+                              const char* pf1, int64_t pfn1) {
+  const int b = blockIdx.x;
+  if (b >= nb) { l2_prefetch_role(b - nb, gridDim.x - nb, pf0, pfn0, pf1, pfn1); return; }
   unsigned* flags = reinterpret_cast<unsigned*>(host);
   const int64_t nvec = n * sizeof(T) / 16;          // n * sizeof(T) is a multiple of 16 (checked on host)
   const int64_t per = (nvec + nb - 1) / nb;
@@ -87,8 +104,10 @@ __global__ void hostar_kernel(const T* inp, T* outp, int64_t n, char* host,
 // bit-identical. LL words live in their own region (never shared with the raw slots), double-buffered by parity.
 template <typename T>
 __global__ void hostll_kernel(const T* inp, T* outp, int64_t n, char* llbase,
-                              int64_t llcap, int rank, unsigned* seq) {
-  const int b = blockIdx.x, nb = gridDim.x;
+                              int64_t llcap, int rank, unsigned* seq, int nb, const char* pf0, int64_t pfn0,
+                              const char* pf1, int64_t pfn1) {
+  const int b = blockIdx.x;
+  if (b >= nb) { l2_prefetch_role(b - nb, gridDim.x - nb, pf0, pfn0, pf1, pfn1); return; }
   const int64_t nv = n * sizeof(T) / 8;            // 8 data bytes per 16-byte LL store
   const int64_t per = (nv + nb - 1) / nb;
   const int64_t lo = b * per, hi = min(nv, lo + per);
@@ -122,7 +141,8 @@ __global__ void hostll_kernel(const T* inp, T* outp, int64_t n, char* llbase,
 }
 
 void hostll(torch::Tensor inp, torch::Tensor out, int64_t ll_ptr, int64_t llcap, int64_t rank,
-            torch::Tensor seq, int64_t blocks, int64_t threads) {
+            torch::Tensor seq, int64_t blocks, int64_t threads,
+            int64_t pf0, int64_t pfn0, int64_t pf1, int64_t pfn1, int64_t pf_blocks) {
   TORCH_CHECK(inp.is_contiguous() && out.is_contiguous() && inp.numel() == out.numel());
   TORCH_CHECK(inp.scalar_type() == out.scalar_type() && (inp.numel() * inp.element_size()) % 16 == 0);
   TORCH_CHECK(2 * inp.numel() * inp.element_size() <= llcap && blocks <= MAXB && seq.numel() >= blocks);
@@ -131,23 +151,24 @@ void hostll(torch::Tensor inp, torch::Tensor out, int64_t ll_ptr, int64_t llcap,
   char* ll = reinterpret_cast<char*>(ll_ptr);
   unsigned* sq = reinterpret_cast<unsigned*>(seq.data_ptr());
   if (inp.scalar_type() == at::kBFloat16)
-    hostll_kernel<__nv_bfloat16><<<blocks, threads, 0, stream>>>(
+    hostll_kernel<__nv_bfloat16><<<blocks + pf_blocks, threads, 0, stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(inp.data_ptr()),
-        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), inp.numel(), ll, llcap, rank, sq);
+        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), inp.numel(), ll, llcap, rank, sq, (int)blocks, reinterpret_cast<const char*>(pf0), pfn0, reinterpret_cast<const char*>(pf1), pfn1);
   else if (inp.scalar_type() == at::kHalf)
-    hostll_kernel<__half><<<blocks, threads, 0, stream>>>(
+    hostll_kernel<__half><<<blocks + pf_blocks, threads, 0, stream>>>(
         reinterpret_cast<const __half*>(inp.data_ptr()),
-        reinterpret_cast<__half*>(out.data_ptr()), inp.numel(), ll, llcap, rank, sq);
+        reinterpret_cast<__half*>(out.data_ptr()), inp.numel(), ll, llcap, rank, sq, (int)blocks, reinterpret_cast<const char*>(pf0), pfn0, reinterpret_cast<const char*>(pf1), pfn1);
   else if (inp.scalar_type() == at::kFloat)
-    hostll_kernel<float><<<blocks, threads, 0, stream>>>(
+    hostll_kernel<float><<<blocks + pf_blocks, threads, 0, stream>>>(
         reinterpret_cast<const float*>(inp.data_ptr()),
-        reinterpret_cast<float*>(out.data_ptr()), inp.numel(), ll, llcap, rank, sq);
+        reinterpret_cast<float*>(out.data_ptr()), inp.numel(), ll, llcap, rank, sq, (int)blocks, reinterpret_cast<const char*>(pf0), pfn0, reinterpret_cast<const char*>(pf1), pfn1);
   else TORCH_CHECK(false, "bf16/fp16/fp32 only");
 }
 
 // out = inp (this rank) + inp (peer); out may alias inp.
 void hostar(torch::Tensor inp, torch::Tensor out, int64_t host_ptr, int64_t cap, int64_t rank,
-            torch::Tensor seq, int64_t blocks, int64_t threads) {
+            torch::Tensor seq, int64_t blocks, int64_t threads,
+            int64_t pf0, int64_t pfn0, int64_t pf1, int64_t pfn1, int64_t pf_blocks) {
   TORCH_CHECK(inp.is_contiguous() && out.is_contiguous() && inp.numel() == out.numel());
   TORCH_CHECK(inp.scalar_type() == out.scalar_type() && (inp.numel() * inp.element_size()) % 16 == 0);
   TORCH_CHECK(inp.numel() * inp.element_size() <= cap && blocks <= MAXB && seq.numel() >= blocks);
@@ -156,17 +177,17 @@ void hostar(torch::Tensor inp, torch::Tensor out, int64_t host_ptr, int64_t cap,
   char* host = reinterpret_cast<char*>(host_ptr);
   unsigned* sq = reinterpret_cast<unsigned*>(seq.data_ptr());
   if (inp.scalar_type() == at::kBFloat16)
-    hostar_kernel<__nv_bfloat16><<<blocks, threads, 0, stream>>>(
+    hostar_kernel<__nv_bfloat16><<<blocks + pf_blocks, threads, 0, stream>>>(
         reinterpret_cast<const __nv_bfloat16*>(inp.data_ptr()),
-        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), inp.numel(), host, cap, rank, sq);
+        reinterpret_cast<__nv_bfloat16*>(out.data_ptr()), inp.numel(), host, cap, rank, sq, (int)blocks, reinterpret_cast<const char*>(pf0), pfn0, reinterpret_cast<const char*>(pf1), pfn1);
   else if (inp.scalar_type() == at::kHalf)
-    hostar_kernel<__half><<<blocks, threads, 0, stream>>>(
+    hostar_kernel<__half><<<blocks + pf_blocks, threads, 0, stream>>>(
         reinterpret_cast<const __half*>(inp.data_ptr()),
-        reinterpret_cast<__half*>(out.data_ptr()), inp.numel(), host, cap, rank, sq);
+        reinterpret_cast<__half*>(out.data_ptr()), inp.numel(), host, cap, rank, sq, (int)blocks, reinterpret_cast<const char*>(pf0), pfn0, reinterpret_cast<const char*>(pf1), pfn1);
   else if (inp.scalar_type() == at::kFloat)
-    hostar_kernel<float><<<blocks, threads, 0, stream>>>(
+    hostar_kernel<float><<<blocks + pf_blocks, threads, 0, stream>>>(
         reinterpret_cast<const float*>(inp.data_ptr()),
-        reinterpret_cast<float*>(out.data_ptr()), inp.numel(), host, cap, rank, sq);
+        reinterpret_cast<float*>(out.data_ptr()), inp.numel(), host, cap, rank, sq, (int)blocks, reinterpret_cast<const char*>(pf0), pfn0, reinterpret_cast<const char*>(pf1), pfn1);
   else TORCH_CHECK(false, "bf16/fp16/fp32 only");
 }
 // All-gather: out = [rank0 input ; rank1 input] (byte copy, any dtype). Same slot/flag/seq protocol.
@@ -217,9 +238,11 @@ void hostag(torch::Tensor inp, torch::Tensor out, int64_t host_ptr, int64_t cap,
 }
 """
 CPP_SRC = ("void hostar(torch::Tensor inp, torch::Tensor out, int64_t host_ptr, int64_t cap, int64_t rank, "
-           "torch::Tensor seq, int64_t blocks, int64_t threads);\n"
+           "torch::Tensor seq, int64_t blocks, int64_t threads, int64_t pf0, int64_t pfn0, int64_t pf1, "
+           "int64_t pfn1, int64_t pf_blocks);\n"
            "void hostll(torch::Tensor inp, torch::Tensor out, int64_t ll_ptr, int64_t llcap, int64_t rank, "
-           "torch::Tensor seq, int64_t blocks, int64_t threads);\n"
+           "torch::Tensor seq, int64_t blocks, int64_t threads, int64_t pf0, int64_t pfn0, int64_t pf1, "
+           "int64_t pfn1, int64_t pf_blocks);\n"
            "void hostag(torch::Tensor inp, torch::Tensor out, int64_t host_ptr, int64_t cap, int64_t rank, "
            "torch::Tensor seq, int64_t blocks, int64_t threads);")
 
@@ -236,8 +259,11 @@ def ext():
             os.path.dirname(os.path.abspath(__file__)), "build"
         )
         os.makedirs(build_dir, exist_ok=True)
-        _ext = load_inline("hostar_ll_ext", CPP_SRC, cuda_sources=CUDA_SRC, functions=["hostar", "hostag", "hostll"],
-                           extra_cuda_cflags=["-O3", "-gencode=arch=compute_86,code=sm_86"],
+        delay = int(os.environ.get("HOSTAR_PF_DELAY_NS", "0"))
+        _ext = load_inline("hostar_llpf_ext" + (f"_d{delay}" if delay else ""), CPP_SRC, cuda_sources=CUDA_SRC,
+                           functions=["hostar", "hostag", "hostll"],
+                           extra_cuda_cflags=["-O3", "-gencode=arch=compute_86,code=sm_86"]
+                           + ([f"-DHOSTPF_DELAY_NS={delay}"] if delay else []),
                            build_directory=build_dir)
     return _ext
 
@@ -259,6 +285,27 @@ def create_shm(name: str, cap: int) -> None:
         f.truncate(shm_size(cap))
 
 
+# [hostpf] L2 prefetch hint for the next all-reduce: (ptr0, bytes0, ptr1, bytes1), set by the hcfuse mix (the weights
+# of the mix that runs after the next all-reduce) and consumed (cleared) by that all-reduce. 0 blocks = off.
+PF_BLOCKS = int(os.environ.get("HOSTAR_PF_BLOCKS", "0"))
+PENDING = None
+
+
+def set_prefetch(*tensors) -> None:
+    global PENDING
+    if PF_BLOCKS <= 0:
+        return
+    r = [(t.data_ptr(), t.numel() * t.element_size()) for t in tensors[:2]]
+    r += [(0, 0)] * (2 - len(r))
+    PENDING = (r[0][0], r[0][1], r[1][0], r[1][1])
+
+
+def _take_prefetch():
+    global PENDING
+    p, PENDING = PENDING, None
+    return (p, PF_BLOCKS) if p is not None else ((0, 0, 0, 0), 0)
+
+
 class HostAllReduce:
     """Both ranks construct this with the same shm name, after create_shm()."""
 
@@ -276,6 +323,11 @@ class HostAllReduce:
         # with UVA (64-bit Linux) a registered host address is also its device address
         self.dptr = self.ptr
         self.seq = torch.zeros(MAXB, dtype=torch.int32, device=device)
+        # The LL path keeps its own per-CTA counters. Sharing `seq` with the raw path (which launches a different
+        # number of CTAs) let LL CTAs drift to different double-buffer parities; two back-to-back LL calls of
+        # different sizes could then reuse a word's slot while the peer was still polling it (a hang). With its
+        # own counters and a fixed CTA count every LL CTA has the same parity in every call.
+        self.ll_seq = torch.zeros(MAXB, dtype=torch.int32, device=device)
         self.ll_max = min(LL_MAX, cap)
         self.ll_ptr = self.dptr + FLAG_BYTES + 4 * cap
         self.ll_blocks = LL_BLOCKS or blocks
@@ -290,10 +342,11 @@ class HostAllReduce:
     def all_reduce(self, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
         if out is None:
             out = torch.empty_like(x)
+        pf, pfb = _take_prefetch()
         if x.numel() * x.element_size() <= self.ll_max:
-            ext().hostll(x, out, self.ll_ptr, 2 * LL_MAX, self.rank, self.seq, self.ll_blocks, LL_THREADS)
+            ext().hostll(x, out, self.ll_ptr, 2 * LL_MAX, self.rank, self.ll_seq, self.ll_blocks, LL_THREADS, *pf, pfb)
         else:
-            ext().hostar(x, out, self.dptr, self.cap, self.rank, self.seq, self.blocks, self.threads)
+            ext().hostar(x, out, self.dptr, self.cap, self.rank, self.seq, self.blocks, self.threads, *pf, pfb)
         return out
 
     def eligible_gather(self, x: torch.Tensor) -> bool:

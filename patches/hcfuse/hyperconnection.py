@@ -70,6 +70,28 @@ if (
     import hcfuse as _HCFUSE  # noqa: E402
 
 
+# sm86 patch (opt-in, QWEN4_HC_PREFETCH=1 with the hostll overlay's HOSTAR_PF_BLOCKS > 0): every fused mix learns
+# which fused mix ran right after it (its successor) and, once known, arms an L2 prefetch of the successor's int8
+# weights; the next host all-reduce (the one between this block and the successor's mix) issues it from extra CTAs
+# while it waits on PCIe. A hint only: a stale or wrong successor costs bandwidth, never correctness. In decode the
+# order is fixed, so CUDA-graph capture bakes the right addresses.
+_HC_PREFETCH = __import__("os").environ.get("QWEN4_HC_PREFETCH", "0") == "1"
+_HC_PF_LAST: list = [None]
+
+
+def _hc_prefetch_next(mod, wd: torch.Tensor, wu: torch.Tensor) -> None:
+    if not _HC_PREFETCH:
+        return
+    prev = _HC_PF_LAST[0]
+    if prev is not None and prev is not mod:
+        prev.__dict__["_hc_pf_next"] = (wd, wu)
+    _HC_PF_LAST[0] = mod
+    nxt = mod.__dict__.get("_hc_pf_next")
+    har = __import__("sys").modules.get("hostar")
+    if nxt is not None and har is not None and hasattr(har, "set_prefetch"):
+        har.set_prefetch(*nxt)
+
+
 # ---------------------------------------------------------------------------
 # Gated-residual variant
 # ---------------------------------------------------------------------------
@@ -222,9 +244,11 @@ class GatedResidual(nn.Module):
             xn, down.weight, up.weight, self.hc_count, self.hc_lowrank, n_inj
         ):
             return None
-        return _HCFUSE.hc_mix(
+        res = _HCFUSE.hc_mix(
             xn, down.weight, sd, up.weight, su, self.hc_count, self.hc_lowrank, n_inj
         )
+        _hc_prefetch_next(self, down.weight, up.weight)
+        return res
 
     def _down_and_inject(
         self, xn: torch.Tensor

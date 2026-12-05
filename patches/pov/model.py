@@ -126,6 +126,29 @@ _POV_PIPE = _POV and os.environ.get("QWEN4_POV_PIPE", "0") == "1"
 _POV_NEXT: dict[str, nn.Module] = {}
 _POV_CARRY: dict[str, tuple] = {}
 _POV_STATE = {"active": False}
+# [pov-split] QWEN4_POV_ATTN_SPLIT=1: GDN layers run their prefill attention per part as well (fused conv
+# + chunked scan with the recurrent state handed from part to part, gated norm, out_proj; gdn86 overlay's
+# pov_attn_part) and start each part's attention all-reduce as soon as its out_proj is done, so part i+1's
+# attention overlaps part i's transfer. Under QWEN4_POV_PIPE the previous layer's tail runs part i of the
+# next GDN layer's attention (in_proj included) right after part i's HC mix, before it waits for part
+# i+1's MoE all-reduce. Part bounds sit on the 64-token FLA chunk grid. One prefill sequence per step only
+# (pov_split_metadata); anything else takes the unsplit path. _POV_ATTN: layer -> its running split.
+_POV_SPLIT = _POV and os.environ.get("QWEN4_POV_ATTN_SPLIT", "0") == "1"
+# QWEN4_POV_ATTN_SPLIT_QSA=1 (with the above): QSA layers too, by query parts (_pov_qsa_forward)
+_POV_SPLIT_QSA = _POV_SPLIT and os.environ.get("QWEN4_POV_ATTN_SPLIT_QSA", "0") == "1"
+# [pov-pre] QWEN4_POV_PRE_QSA=1 (with QWEN4_POV_PIPE): the tail also computes the next QSA layer's fused
+# qkv+indexer projection per part (like QWEN4_POV_PRE for GDN in_proj); layer -> its projection.
+_POV_PRE_QSA = _POV_PIPE and os.environ.get("QWEN4_POV_PRE_QSA", "0") == "1"
+_POV_QSA_PRE: dict[str, torch.Tensor] = {}
+_POV_ATTN: dict[str, dict] = {}
+_POV_SPLIT_SEEN: set = set()
+
+
+def _pov_bounds(n: int) -> list[tuple[int, int]]:
+    step = -(-n // _POV_SPLITS)
+    if _POV_SPLIT:
+        step += -step % 64  # FLA chunk grid
+    return [(i, min(i + step, n)) for i in range(0, n, step)]
 
 
 def _pov_ce():
@@ -146,13 +169,16 @@ def _pov_tail(
     mlp_hc = layer.mlp_hyper_connection
     moe_partial = layer._pov_moe_partial
     n = attn_partial.shape[0]
-    k = _POV_SPLITS
-    step = -(-n // k)
-    bounds = [(i, min(i + step, n)) for i in range(0, n, step)]
+    bounds = _pov_bounds(n)
     ce = _pov_ce() if n >= _POV_MIN_TOKENS else None
     # [pov-pipe] the previous layer's tail already mixed this layer's input per part
     carry = _POV_CARRY.pop(layer_name, None)
+    # [pov-split] this layer's attention ran per part; its all-reduces are already in flight
+    split = _POV_ATTN.pop(layer_name, None)
     plain = ce is None or not all(ce.eligible(attn_partial[a:b]) for a, b in bounds)
+    if split is not None and (plain or split["bounds"] != bounds
+                              or split["out"].data_ptr() != attn_partial.data_ptr()):
+        raise RuntimeError(f"pov-split: {layer_name} split attention does not match its tail")
     if carry is not None and (plain or carry[2] != bounds):
         hidden_states, injection = torch.cat(carry[0]), torch.cat(carry[1])
         carry = None
@@ -168,7 +194,10 @@ def _pov_tail(
 
     # Start order (every attn part, then moe part i once attn part i is done) must match on both
     # ranks; at most 2 * splits calls share the slot ring, see cear.SLOTS.
-    attn_h = [ce.start(attn_partial[a:b]) for a, b in bounds]
+    if split is not None:
+        attn_h = split["h"]
+    else:
+        attn_h = [ce.start(attn_partial[a:b]) for a, b in bounds]
     hs, moe, inj = [], [], []
     for i, ((a, b), h) in enumerate(zip(bounds, attn_h)):
         hs_i, bi_i, inj_i = mlp_hc.combine_and_mix(
@@ -185,22 +214,37 @@ def _pov_tail(
         # [pov-pipe] mix part i into the next layer's attention input as soon as its MoE all-reduce
         # lands, so part i+1's transfer overlaps part i's HC work (per-token math, same kernels).
         attn_hc = nxt.attn_hyper_connection
-        pre = _pov_pre_alloc(nxt, n, attn_partial)
+        # [pov-split] part i of the next GDN layer's attention right after its HC mix
+        sp = _pov_split_begin(nxt, attn_partial)
+        pre = None if sp is not None else _pov_pre_alloc(nxt, n, attn_partial)
+        qpre = _pov_qsa_pre_alloc(nxt, n, attn_partial)
         hs2, bi2, inj2 = [], [], []
         for i, h in enumerate(moe):
             hs_i, bi_i, inj_i = attn_hc.combine_and_mix(hs[i], ce.finish(h), inj[i])
-            if pre is not None:
+            if sp is not None:
+                _pov_split_part(nxt, sp, i, bi_i)
+            elif pre is not None:
                 a, b = bounds[i]
                 la = nxt.linear_attn
                 _pov_linear_into(la.in_proj_qkvz, bi_i, pre[0][a:b])
                 _pov_linear_into(la.in_proj_ba, bi_i, pre[1][a:b])
+            elif qpre is not None:
+                a, b = bounds[i]
+                _pov_linear_into(nxt.self_attn.qkv_proj, bi_i, qpre[a:b])
             hs2.append(hs_i)
             bi2.append(bi_i)
             inj2.append(inj_i)
         if pre is not None:
             nxt.linear_attn._pov_pre = pre
+        if qpre is not None:
+            _POV_QSA_PRE[nxt._pov_name] = qpre
         _POV_CARRY[nxt._pov_name] = (hs2, inj2, bounds)
         # hidden_states / injection travel as parts in _POV_CARRY; the returned ones are placeholders
+        if sp is not None:
+            # the next layer skips its attention; its block input is only read by an aux tap (dflash2)
+            sp["bi"] = bi2
+            _POV_ATTN[nxt._pov_name] = sp
+            return hs2[0], sp["out"], inj2[0]
         return hs2[0], torch.cat(bi2), inj2[0]
     if moe_partial:
         moe = [ce.finish(h) for h in moe]
@@ -241,6 +285,173 @@ def _pov_linear_into(mod: nn.Module, x: torch.Tensor, out: torch.Tensor) -> None
         torch.mm(x, w.t(), out=out)
     else:
         out.copy_(mod(x)[0])
+
+
+def _pov_split_begin(layer: nn.Module, like: torch.Tensor, pre=None) -> dict | None:
+    """[pov-split] Buffers and metadata to run `layer`'s GDN attention per part this step, or None when
+    it cannot: not a GDN pov layer, not exactly one prefill sequence, parts not on the copy engines.
+    `like` is any (num_tokens, hidden) activation; `pre` the in_proj outputs if already computed."""
+    if not _POV_SPLIT or layer.layer_type != "linear_attention":
+        return None
+    n = like.shape[0]
+    la = layer.linear_attn
+    if n < _POV_MIN_TOKENS or not hasattr(la, "pov_attn_part"):  # pov_attn_part: gdn86 overlay
+        return None
+    if getattr(la, "_forward_method", None) is None or la._forward_method.__name__ != "forward_cuda":
+        return None
+    for m in (la.in_proj_qkvz, la.in_proj_ba, la.out_proj):
+        if getattr(m, "bias", None) is not None or getattr(m, "weight", None) is None:
+            return None
+    ce = _pov_ce()
+    if ce is None:
+        return None
+    bounds = _pov_bounds(n)
+    out = like.new_empty((n, la.out_proj.weight.shape[0]))
+    if out.shape != like.shape or not all(ce.eligible(out[a:b]) for a, b in bounds):
+        return None
+    if pre is None or pre[0].shape[0] != n:
+        pre = (
+            like.new_empty((n, la.in_proj_qkvz.weight.shape[0])),
+            like.new_empty((n, la.in_proj_ba.weight.shape[0])),
+        )
+        projected = False
+    else:
+        projected = True
+    md = la.pov_split_metadata(pre[0])
+    if md is None:
+        return None
+    st = {"md": md, "qkvz": pre[0], "ba": pre[1], "projected": projected, "out": out, "ce": ce,
+          "bounds": bounds, "h": [], "state": None}
+    la.pov_split_init(st, md)
+    if not _POV_SPLIT_SEEN:
+        _POV_SPLIT_SEEN.add(layer._pov_name)
+        print(f"[pov-split] first split attention: {layer._pov_name} n={n} bounds={bounds}", flush=True)
+    return st
+
+
+def _pov_split_part(layer: nn.Module, st: dict, i: int, x: torch.Tensor) -> None:
+    """[pov-split] Part i of `layer`'s GDN attention: in_proj of the part's rows x (unless already
+    projected), the attention core, out_proj into the part's rows, then start its all-reduce."""
+    la = layer.linear_attn
+    a, b = st["bounds"][i]
+    if not st["projected"]:
+        _pov_linear_into(la.in_proj_qkvz, x, st["qkvz"][a:b])
+        _pov_linear_into(la.in_proj_ba, x, st["ba"][a:b])
+    y = la.pov_attn_part(st["md"], st, a, b)
+    _pov_linear_into(la.out_proj, y, st["out"][a:b])
+    st["h"].append(st["ce"].start(st["out"][a:b]))
+
+
+def _pov_split_layer(layer: nn.Module, block_input: torch.Tensor) -> torch.Tensor | None:
+    """[pov-split] The layer's own GDN attention per part (no previous tail ran it). Returns the
+    attention output (all-reduces in flight, finished by the tail) or None for the unsplit path."""
+    la = layer.linear_attn
+    pre = getattr(la, "_pov_pre", None)
+    st = _pov_split_begin(layer, block_input, pre)
+    if st is None:
+        return None
+    la._pov_pre = None
+    for i, (a, b) in enumerate(st["bounds"]):
+        _pov_split_part(layer, st, i, block_input[a:b])
+    _POV_ATTN[layer._pov_name] = st
+    return st["out"]
+
+
+def _pov_qsa_split_ok(layer: nn.Module, like: torch.Tensor):
+    """[pov-split] (ops module, copy-engine all-reduce, bounds, output buffer) when the QSA layer can
+    split this step, else None."""
+    qsa = layer.self_attn
+    n = like.shape[0]
+    if not _POV_SPLIT_QSA or n < _POV_MIN_TOKENS:
+        return None
+    from vllm.models.qwen4_exp.nvidia.ops import qsa as ops
+
+    if (
+        not hasattr(ops, "_POV_ROWS")  # qsa86 overlay's row hook
+        or getattr(qsa.o_proj, "bias", None) is not None
+        or getattr(qsa.o_proj, "weight", None) is None
+    ):
+        return None
+    ce = _pov_ce()
+    if ce is None:
+        return None
+    bounds = _pov_bounds(n)
+    out = like.new_empty((n, qsa.o_proj.weight.shape[0]))
+    if out.shape != like.shape or not all(ce.eligible(out[a:b]) for a, b in bounds):
+        return None
+    return ops, ce, bounds, out
+
+
+def _pov_qsa_forward(
+    layer: nn.Module, block_input: torch.Tensor, positions: torch.Tensor, qkv=None
+) -> torch.Tensor | None:
+    """Qwen4ExpQSAAttention.forward (same calls), optionally from the qkv(+indexer) projection the
+    previous layer's tail computed per part ([pov-pre], qkv), and [pov-split] with the sparse attention
+    + o_proj per query part: rows are independent once the indexer has selected (the whole chunk's K/V
+    is written first), and each part's all-reduce starts right after its o_proj (qsa86's row hook).
+    Returns None when there is nothing to do here (no qkv, cannot split): the caller runs the layer."""
+    qsa = layer.self_attn
+    n = block_input.shape[0]
+    if not isinstance(qsa, Qwen4ExpQSAAttention):
+        return None
+    split = _pov_qsa_split_ok(layer, block_input)
+    if split is None and qkv is None:
+        return None
+    if qkv is None:
+        qkv, _ = qsa.qkv_proj(block_input)
+    if qsa.fuse_indexer_projection:
+        qkv, projected_qk = qkv.split(
+            [2 * qsa.q_size + 2 * qsa.kv_size, qsa.index_qk_size], dim=-1
+        )
+    else:
+        projected_qk, _ = qsa.indexer.index_qk_proj(block_input)
+    if not qsa.use_fused_qsa_prepare:
+        q, k, v, gate = qsa._project_qkv_gate(qkv, positions)
+        query = q.view(n, qsa.num_heads, qsa.head_dim)
+        key = k.view(n, qsa.num_kv_heads, qsa.head_dim)
+        value = v.view(n, qsa.num_kv_heads, qsa.head_dim)
+    else:
+        query = key = value = gate = None
+    attn_output = qkv.new_empty(n, qsa.num_heads, qsa.head_dim)
+    flat = attn_output.view(n, -1)
+    if split is None:
+        qsa._run_qsa(projected_qk, positions, query, key, value, attn_output, gate, qkv)
+        return qsa.o_proj(flat)[0]
+    ops, ce, bounds, out = split
+    handles: list = []
+
+    def project_and_send(a: int, b: int) -> None:
+        _pov_linear_into(qsa.o_proj, flat[a:b], out[a:b])
+        handles.append(ce.start(out[a:b]))
+
+    ops._POV_ROWS = (n, bounds, project_and_send)
+    try:
+        qsa._run_qsa(projected_qk, positions, query, key, value, attn_output, gate, qkv)
+    finally:
+        ops._POV_ROWS = None
+    if not handles:  # the hook did not fire (decode rows in the batch, another kernel path)
+        return qsa.o_proj(flat)[0]
+    if len(handles) != len(bounds):
+        raise RuntimeError("pov-split: QSA row hook ran a partial split")
+    _POV_ATTN[layer._pov_name] = {"out": out, "bounds": bounds, "h": handles}
+    if "qsa" not in _POV_SPLIT_SEEN:
+        _POV_SPLIT_SEEN.add("qsa")
+        print(f"[pov-split] first split QSA attention: {layer._pov_name} n={n} bounds={bounds}", flush=True)
+    return out
+
+
+def _pov_qsa_pre_alloc(nxt: nn.Module, n: int, like: torch.Tensor):
+    """[pov-pre] (QWEN4_POV_PRE_QSA=1) Output buffer for the next QSA layer's fused qkv+indexer
+    projection, filled per part in the tail and consumed by _pov_qsa_forward, or None."""
+    if not _POV_PRE_QSA or nxt.layer_type not in _QSA_LAYER_TYPES:
+        return None
+    qsa = nxt.self_attn
+    if not isinstance(qsa, Qwen4ExpQSAAttention) or not qsa.fuse_indexer_projection:
+        return None
+    m = qsa.qkv_proj
+    if getattr(m, "bias", None) is not None or getattr(m, "weight", None) is None:
+        return None
+    return like.new_empty((n, m.weight.shape[0]))
 
 
 def _pov_tail_fake(
@@ -596,6 +807,9 @@ class Qwen4ExpDecoderLayer(nn.Module):
             block_input, injection = prev_block_output, prev_injection
             if aux_out is not None and _T2W_TAP_MODE == "streams_mean":
                 hidden_states = torch.cat(_POV_CARRY[self._pov_name][0])
+            if aux_out is not None and self._pov_name in _POV_ATTN:
+                # [pov-split] block_input was a placeholder; its parts are in the split state
+                block_input = torch.cat(_POV_ATTN[self._pov_name]["bi"])
         elif prev_block_output is not None:
             hidden_states, block_input, injection = attn_hc.combine_and_mix(
                 hidden_states, prev_block_output, prev_injection
@@ -611,14 +825,31 @@ class Qwen4ExpDecoderLayer(nn.Module):
                 _t2w_aux_tap(block_input, hidden_states, self.config.hc_count)
             )
         if self.layer_type == "linear_attention":
-            attn_out = self.linear_attn(hidden_states=block_input)
+            attn_out = None
+            if (_POV_SPLIT and self._pov and injection is not None
+                    and block_input.shape[0] >= _POV_MIN_TOKENS):
+                split = _POV_ATTN.get(self._pov_name)
+                # [pov-split] run by the previous layer's tail, else per part here (or None: unsplit)
+                attn_out = split["out"] if split is not None else _pov_split_layer(self, block_input)
+            if attn_out is None:
+                attn_out = self.linear_attn(hidden_states=block_input)
             if getattr(self.linear_attn, "_pov_pre", None) is not None:  # [pov-pre] never outlive a call
                 self.linear_attn._pov_pre = None
         elif self.layer_type in _QSA_LAYER_TYPES:
-            attn_out = self.self_attn(
-                hidden_states=block_input,
-                positions=positions,
-            )
+            attn_out = None
+            if ((_POV_PRE_QSA or _POV_SPLIT_QSA) and self._pov and injection is not None
+                    and block_input.shape[0] >= _POV_MIN_TOKENS):
+                # [pov-pre] / [pov-split]: projection from the previous tail, attention per part
+                qkv = _POV_QSA_PRE.pop(self._pov_name, None)
+                if qkv is not None and qkv.shape[0] != block_input.shape[0]:
+                    qkv = None
+                if qkv is not None or _POV_SPLIT_QSA:
+                    attn_out = _pov_qsa_forward(self, block_input, positions, qkv)
+            if attn_out is None:
+                attn_out = self.self_attn(
+                    hidden_states=block_input,
+                    positions=positions,
+                )
         else:
             raise ValueError("Invalid layer_type")
 
@@ -901,6 +1132,8 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
         aux_hidden_states: list[torch.Tensor] = []  # [t2w-dflash-taps]
         # [pov-pipe] deepstack adds to the materialized streams after a layer, so it stays unpipelined
         _POV_CARRY.clear()
+        _POV_ATTN.clear()
+        _POV_QSA_PRE.clear()
         _POV_STATE["active"] = _POV_PIPE and deepstack_input_embeds is None
         for layer_idx, layer in islice(
             enumerate(self.layers), self.start_layer, self.end_layer

@@ -1,0 +1,5 @@
+# attention split: decode-step check in ABBA order (split row first), CONTEXTS=short, lead's 04:03 defaults
+split_all5 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1,-e,QWEN4_POV_PRE_QSA=1
+split_base5 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+split_base6 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+split_all6 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1,-e,QWEN4_POV_PRE_QSA=1

@@ -1,0 +1,4 @@
+# attention split: third back-to-back general A/B with the final code (decode-path guard), decode step check
+split_base3 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+split_all3 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1,-e,QWEN4_POV_PRE_QSA=1
+split_all3p MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_POV_ATTN_SPLIT=1,-e,QWEN4_POV_ATTN_SPLIT_QSA=1,-e,QWEN4_POV_PRE_QSA=1,-e,QWEN4_POV_SPLITS=3

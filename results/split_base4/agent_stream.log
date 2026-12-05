@@ -1,0 +1,16 @@
+system prompt 463 tokens; model_limit=262144
+[short] target=2048 user~1574 err=0.32%
+[short] warmup 1/1 done
+[short] rep 1/3: cold ttft=217ms prefill=9571 tok/s; warm ttft=59ms hits=2176 decode=347.1 tok/s AL=2.4056603773584904
+[short] rep 2/3: cold ttft=218ms prefill=9543 tok/s; warm ttft=160ms hits=1088 decode=312.1 tok/s AL=2.1779661016949152
+[short] rep 3/3: cold ttft=219ms prefill=9509 tok/s; warm ttft=57ms hits=2176 decode=314.0 tok/s AL=2.169491525423729
+[16k] target=16384 user~15875 err=0.19%
+[16k] warmup 1/1 done
+[16k] rep 1/3: cold ttft=1565ms prefill=10472 tok/s; warm ttft=72ms hits=16320 decode=351.1 tok/s AL=2.4519230769230766
+[16k] rep 2/3: cold ttft=1569ms prefill=10446 tok/s; warm ttft=69ms hits=16320 decode=315.8 tok/s AL=2.2155172413793105
+[16k] rep 3/3: cold ttft=1569ms prefill=10447 tok/s; warm ttft=75ms hits=16320 decode=352.4 tok/s AL=2.4854368932038833
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=6495ms prefill=10121 tok/s; warm ttft=116ms hits=65280 decode=358.4 tok/s AL=2.55
+[64k] rep 2/2: cold ttft=6498ms prefill=10116 tok/s; warm ttft=116ms hits=65280 decode=343.4 tok/s AL=2.428571428571429
+wrote results/split_base4/agent_stream.json
