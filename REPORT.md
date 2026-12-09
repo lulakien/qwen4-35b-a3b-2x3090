@@ -65,6 +65,40 @@ docker run --rm --gpus '"device=0"' --user $(id -u):$(id -g) -e HOME=/tmp -v $PW
   --fp8 /m/qwen4-35b-a3b-fp8 --out /m/qwen4-35b-a3b-w4a16-fp8ple --sizes /q/sizes_bf16.json --sizes-fp8 /q/sizes_fp8.json --wait --delete-src
 ```
 
+### Updating the MTP weights (2026-12-07)
+
+Qwen replaced the MTP weights in `Qwen/Qwen4-35B-A3B@c93e56b` ("Update MTP weights (1207)"). Against `849378c` only
+BF16 shards 31-33 changed (the index, config and shards 1-30 are byte-identical, checked by LFS sha256), and the
+quantizer maps them one-to-one to `model-w4a16-00021..23`. `scripts/fetch_bf16_src.sh` now fetches `c93e56b`, so new
+builds get it. To update an older build, rebuild just those three shards into a copy of it (unchanged shards are
+hard-linked, so the copy costs ~5 GB; the small metadata files must be real copies because the quantizer rewrites
+them):
+```bash
+cd ~/ai/models
+mkdir qwen4-35b-a3b-bf16-mtp1207 && HF_HUB_DISABLE_XET=1 hf download Qwen/Qwen4-35B-A3B --revision c93e56b88723044caa5fb44d752795e41f7a0cc8 \
+  --local-dir qwen4-35b-a3b-bf16-mtp1207 model-000{31,32,33}-of-00033.safetensors model.safetensors.index.json config.json
+O=qwen4-35b-a3b-w4a16-fp8ple N=$O-mtp1207; mkdir $N
+for f in $O/*; do case $f in *.safetensors) ln $f $N/;; *) cp -a $f $N/;; esac; done
+rm $N/model-w4a16-0002{1,2,3}.safetensors*
+docker run --rm --gpus '"device=0"' --user $(id -u):$(id -g) -e HOME=/tmp -v ~/ai/qwen4-35b-3090/quant:/q:ro -v ~/ai/models:/m \
+  --entrypoint python3 vllm/vllm-openai@sha256:63a160da... /q/quantize_w4a16.py --bf16 /m/qwen4-35b-a3b-bf16-mtp1207 \
+  --fp8 /m/qwen4-35b-a3b-fp8 --out /m/$N --only-shards 31,32,33
+MODEL_DIR=~/ai/models/$N launch/general.sh
+```
+Quantize on the GPU like the original build: on the CPU some expert tensors in shard 31 round differently (reported in
+[#1](https://github.com/lulakien/qwen4-35b-a3b-2x3090/issues/1)). Effect on the general profile (MTP-2, ABBA, `experiments/matrices/matrix_mtp1207.txt`, `results/gen_mtp1207_*`;
+target outputs unchanged: NLL 0.9859 in all runs, tool parity PASS):
+
+| | old MTP (`old`, `old2`) | new MTP (`new`, `new2`) | new MTP, k=3 (`k3`, one run) |
+|---|---|---|---|
+| 1 stream greedy, prose / code (tok/s) | 302-305 / 376-379 | 304-310 / **402-410** | 308 / **445** |
+| 1 stream sampled, code (tok/s) / accept len | 365-369 / 2.45-2.50 | 386-402 / 2.60-2.71 | 424 / 3.15 |
+| 4 streams, prose / code (tok/s) | 732-754 / 920-939 | 739-773 / **1,022-1,036** | 676 / 1,032 |
+| decode step, prose greedy (ms) | 6.57-6.63 | 6.61-6.64 | 7.31 |
+
+Code +7% on one stream and +11% on four, prose unchanged. k=3 adds another ~9% on single-stream code but loses
+~10% on 4-stream prose and 8K KV tokens, so the general profile stays at k=2 (`MTP=3` is a switch).
+
 ## 2. Engine and pins
 
 - Image `vllm/vllm-openai@sha256:63a160daa7b2c7eac713d2097c6d84d52d4ccf9a935788acdd610a563d39d286` (tag `qwen4`): vLLM 0.1.dev26393+gf247de72b, torch 2.14.0+cu132, triton 3.8.0, flashinfer 0.7.6, python 3.14. Pinned in `launch/image.env`.

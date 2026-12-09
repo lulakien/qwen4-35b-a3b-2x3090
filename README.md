@@ -45,6 +45,8 @@ H100 deployment of the official weights.
 | KV pool (tokens) at 262K max-model-len | 651,295 | 621,341 | 573,322 |
 
 - **general**: MTP k=2 speculative decoding. Best for mixed chat, prose and tool use.
+  With Qwen's 2026-12-07 MTP weights general code is ~7% faster (1 stream ~405, 4 streams ~1,030 tok/s), prose
+  unchanged; the table above is the old MTP ([update steps](REPORT.md#updating-the-mtp-weights-2026-12-07)).
 - **agent**: RadixArk's [DFlash2 drafter](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2) (k=7) instead of MTP.
   2.7x the stock speed on code; prose is ~15% slower than general and 4-stream prose ~30% slower. Its single-stream
   numbers move ±25% from run to run with acceptance length.
@@ -66,6 +68,9 @@ n-gram table plus staging), Docker with the NVIDIA Container Toolkit, ~50 GB of 
 
 1. Build the W4A16 checkpoint (needs the BF16 expert shards once; they are streamed and deleted as they are
    quantized, ~2.3 h on a 10 MB/s link). The commands are in [REPORT.md section 1](REPORT.md#1-checkpoint-decision).
+   If downloads hang at 0-byte `.incomplete` files, set `HF_HUB_DISABLE_XET=1` (`scripts/fetch_bf16_src.sh` does).
+   Built before 2026-12-07? Qwen updated the MTP weights; see
+   [Updating the MTP weights](REPORT.md#updating-the-mtp-weights-2026-12-07) (3 shards, ~10 GB).
 2. For the agent profile, download the drafter:
    ```bash
    hf download RadixArk/Qwen4-35B-A3B-Dflash2 --revision cb9d9b21871526620506c9a6fb4d3f5ffff1bdc7 --local-dir ~/ai/models/qwen4-35b-a3b-dflash2
@@ -78,6 +83,14 @@ n-gram table plus staging), Docker with the NVIDIA Container Toolkit, ~50 GB of 
    The OpenAI-compatible API is on `http://127.0.0.1:8020/v1`, model name `qwen4-35b-a3b-w4a16`, with the qwen4 tool
    and reasoning parsers. Stop with `launch/stop.sh`. Paths and ports are switches in the `launch/serve.sh` header
    (`MODEL_DIR`, `DRAFT_DIR`, `PORT`, `GPUS`, `MAXLEN`, ...).
+
+### Rootless podman
+
+Reported working on Fedora 44 with podman 5.8 ([#1](https://github.com/lulakien/qwen4-35b-a3b-2x3090/issues/1)).
+Take the command from `DRY_RUN=1 launch/general.sh` and change three things: `--gpus ...` becomes
+`--device nvidia.com/gpu=0 --device nvidia.com/gpu=1` (CDI), drop `--shm-size` (podman rejects it next to
+`--ipc=host`), and add `--security-opt label=disable` on SELinux hosts. The overlays, the host all-reduce and the
+copy-engine paths work unchanged.
 
 ## Reproduce the numbers
 
@@ -162,8 +175,13 @@ is rated for 71. It is third-party software that reprograms the GPU: read its RE
   (a second server on this 59 GB machine once took it down).
 - **The expert quantization is RTN, not calibrated.** NLL matches Qwen's FP8 reference within noise, but this is not
   an official Qwen quant.
-- **Prefill is PCIe-bound.** At x8/x8 the all-reduces carry ~15 GB/s per direction. Cold 64K takes ~6.0-6.2 s, 262K
-  ~27-28 s; `long1m` with FP8 KV took ~2.8 min for a cold 1M prompt (before round 4).
+- **Prefill is compute-bound.** Since the round-5 attention split, the all-reduces (~15 GB/s per direction at x8/x8)
+  run behind compute and GPU1's compute stream is ~95% busy ([notes/attn-split.md](notes/attn-split.md)), so a lower
+  power cap slows prefill. Cold 64K takes ~6.0-6.2 s, 262K ~27-28 s; `long1m` with FP8 KV took ~2.8 min for a cold
+  1M prompt (before round 4).
+- **NVLink is not used.** `launch/serve.sh` sets `NCCL_P2P_DISABLE=1` and the all-reduces go through pinned host
+  memory, so an NVLink pair runs the same path as PCIe (a user's NVLink pair at 250 W matched the round-4 agent
+  numbers). An NVLink all-reduce could shave part of the 0.6-1.1 ms per decode step the all-reduces take; not built.
 - **Temperature 0 is not bit-deterministic by default**: MoE route placement and the QSA top-k order vary between
   runs. `DET=1` makes identical batch-1 requests bit-identical (prompt logprobs and greedy decode) at ~no cost; it
   does not cover different batch mixes or prefix-cache hits, and prompts longer than one prefill chunk (8192 tokens)

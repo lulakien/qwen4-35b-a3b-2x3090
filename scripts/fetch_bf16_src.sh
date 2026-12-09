@@ -3,7 +3,7 @@
 # n-gram table, which we take as FP8 from Qwen's FP8 repo). In shard order, 2 in flight, so the quantizer
 # (--wait --delete-src) can stream them. Pinned revision.
 set -u
-REV=849378c8db0d4537b7c6731738147378729d8920
+REV=${REV:-c93e56b88723044caa5fb44d752795e41f7a0cc8}  # 2026-12-07 MTP update; shards 11-30 are identical to 849378c
 DST=${DST:-$HOME/ai/models/qwen4-35b-a3b-bf16-src}
 export HF_TOKEN=$(cat ~/ai/huggingface/token) HF_HUB_DISABLE_XET=1
 cd "$DST"

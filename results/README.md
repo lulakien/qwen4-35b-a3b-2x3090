@@ -10,6 +10,7 @@ the server log and a `summary.md`. Tables across folders: `python3 scripts/table
 | folder | what |
 |---|---|
 | `final5_general`, `final5_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 5 (`final5_table.md`: vs round 4); `det6_gen`, `det6_agt`: their `DET=1` bitwise checks |
+| `gen_mtp1207_*` | Qwen's 2026-12-07 MTP weight update, general profile ABBA (`old`/`old2` vs `new`/`new2`) plus `k3` (MTP=3, new weights); see REPORT.md section 1 |
 | `ctx1m_general_pov` | `launch/long1m.sh`: 1M-token needle, agent stream at 1M |
 | `mtp1_bf16kv_ram` | the stock baseline (no overlays, MTP=1) |
 

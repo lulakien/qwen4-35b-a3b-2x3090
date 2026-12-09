@@ -76,7 +76,7 @@ for o in ${OVERLAYS:-}; do
     [ -n "${MSRC[$dst]:-}" ] || MORDER+=("$dst")
     MSRC[$dst]="$HERE/patches/$o/$src"
   done < "$HERE/patches/$o/mounts.txt"
-  [ -f "$HERE/patches/$o/env" ] && while read -r kv; do [ -n "$kv" ] && MOUNTS+=(-e "$kv"); done < "$HERE/patches/$o/env"
+  [ -f "$HERE/patches/$o/env" ] && while read -r kv; do [ -n "$kv" ] && [ "${kv:0:1}" != "#" ] && MOUNTS+=(-e "$kv"); done < "$HERE/patches/$o/env"
 done
 for dst in ${MORDER[@]+"${MORDER[@]}"}; do MOUNTS+=(-v "${MSRC[$dst]}:$dst:ro"); done
 

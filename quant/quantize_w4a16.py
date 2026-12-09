@@ -152,7 +152,14 @@ def main():
     ap.add_argument("--wait", action="store_true", help="wait for files still downloading")
     ap.add_argument("--delete-src", action="store_true", help="delete each BF16 source shard after use")
     ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--bf16-rev", default="c93e56b88723044caa5fb44d752795e41f7a0cc8",
+                    help="revision of Qwen/Qwen4-35B-A3B the --bf16 shards come from (written to PROVENANCE.json)")
+    ap.add_argument("--only-shards", default="",
+                    help="comma-separated BF16 source shard numbers (e.g. 31,32,33): rebuild only these into an "
+                         "existing --out, reuse the other shards' .done records (their sources may be absent). "
+                         "For Qwen's 2026-12-07 MTP update: --only-shards 31,32,33 --bf16-rev c93e56b...")
     args = ap.parse_args()
+    only = {int(x) for x in args.only_shards.split(",") if x.strip()}
 
     dev = torch.device(args.device)
     self_test(dev)
@@ -170,20 +177,23 @@ def main():
     # ---- 1. BF16 shards: quantize experts, copy the rest, skip the BF16 PLE table
     n_out = 0
     for fname in files:
+        num = int(re.match(r"model-(\d+)-of-", fname).group(1)) if re.match(r"model-(\d+)-of-", fname) else None
         keys = [k for k, v in src_map.items() if v == fname]
         if all(PLE_TABLE in k for k in keys):
             print(f"[skip] {fname}: BF16 n-gram table only (FP8 copy used instead)")
             continue
-        src = os.path.join(args.bf16, fname)
-        wait_for(src, sizes.get(fname), args.wait)
         n_out += 1
         out_name = f"model-w4a16-{n_out:05d}.safetensors"
         out_path = os.path.join(args.out, out_name)
-        if os.path.exists(out_path + ".done"):
+        if only and num not in only:
+            assert os.path.exists(out_path + ".done"), f"--only-shards: {out_name} ({fname}) was never built in --out"
+        if os.path.exists(out_path + ".done") and not (only and num in only):
             for k in json.load(open(out_path + ".done")):
                 weight_map[k] = out_name
             print(f"[done-before] {fname} -> {out_name}")
             continue
+        src = os.path.join(args.bf16, fname)
+        wait_for(src, sizes.get(fname), args.wait)
         tf = time.time()
         out = {}
         with safe_open(src, framework="pt", device="cpu") as sf:
@@ -278,11 +288,16 @@ def main():
             dst = os.path.join(args.out, rel)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             shutil.copy2(os.path.join(root, f), dst)
-    json.dump({"bf16_source": "Qwen/Qwen4-35B-A3B@849378c8db0d4537b7c6731738147378729d8920",
+    prov_path = os.path.join(args.out, "PROVENANCE.json")
+    prov = json.load(open(prov_path)) if (only and os.path.exists(prov_path)) else {}
+    if only:
+        prov.setdefault("rebuilt_shards", []).append(
+            {"bf16_shards": sorted(only), "bf16_source": f"Qwen/Qwen4-35B-A3B@{args.bf16_rev}"})
+    json.dump({**prov, "bf16_source": prov.get("bf16_source", f"Qwen/Qwen4-35B-A3B@{args.bf16_rev}"),
                "fp8_ple_source": "Qwen/Qwen4-35B-A3B-FP8@4d35041fcd017a5608bd83bb65388757919d029c",
                "method": f"RTN int4 symmetric group {GROUP}, per-group MSE clip search {SHRINK}",
                "quantizer": "tonyd2wild/Qwen4-35B-A3B-RTX3090@f096eab quant/quantize_w4a16.py"},
-              open(os.path.join(args.out, "PROVENANCE.json"), "w"), indent=2)
+              open(prov_path, "w"), indent=2)
     print(f"[done] {len(weight_map)} tensors, {total / 1e9:.2f} GB, {time.time() - t0:.0f}s", flush=True)
 
 
