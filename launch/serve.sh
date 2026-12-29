@@ -97,7 +97,9 @@ if [ "${FORCE:-0}" != 1 ]; then
 fi
 # Not bypassed by FORCE: one server pins ~45 GB of host RAM (n-gram table + staging, ~50 GB peak while loading)
 # on a 59 GB box; a second server alongside exhausted host memory and crashed the machine (2026-12-04 17:25).
-others=$(docker ps --filter "ancestor=$IMAGE" --format '{{.Names}}' | grep -vx "$NAME" || true)
+# (servers only: test/compile containers from the image run with --entrypoint python3/bash and pin nothing)
+others=$(docker ps -q --filter "ancestor=$IMAGE" | xargs -r docker inspect -f '{{.Name}} {{json .Config.Entrypoint}}' 2>/dev/null |
+         awk '/vllm/ {sub("^/", "", $1); print $1}' | grep -vx "$NAME" || true)
 [ -z "$others" ] || { echo "another server from this image is running ($others); stop it first (NAME=<name> launch/stop.sh)"; exit 1; }
 avail_gib=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1048576 ))
 if [ "$(docker ps -q -f name="^${NAME}$")" = "" ] && [ "$avail_gib" -lt "${MIN_HOST_GIB:-45}" ]; then

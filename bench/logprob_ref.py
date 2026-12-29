@@ -72,9 +72,11 @@ def main():
             agree += v["top1"][i] == r["top1"][i]
             nll_a.append(-r["logprobs"][i]); nll_b.append(-v["logprobs"][i])
         n += k
+    by_pos = [round(st.mean(d[i:i + 128]), 4) for i in range(0, len(d), 128)]  # where the differences sit
     d.sort()
     res = {"tokens": n, "mean_abs_dlogprob": st.mean(d), "p99_abs_dlogprob": d[int(0.99 * (len(d) - 1))],
            "top1_agreement": agree / n, "nll_ref": st.mean(nll_a), "nll_new": st.mean(nll_b)}
+    json.dump(by_pos, open(a.out + ".bypos", "w"))
     C.write_result(a.out, res, a)
     print(json.dumps(res))
 

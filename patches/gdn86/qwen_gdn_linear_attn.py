@@ -43,6 +43,7 @@ from vllm.model_executor.layers.mamba.abstract import (
 from vllm.model_executor.layers.mamba.checkpoint import (
     MambaPrefillCheckpointExporter,
 )
+from vllm.model_executor.layers.mamba.gdn import gdn_lazy  # [gdnlazy]
 from vllm.model_executor.layers.mamba.gdn.base import GatedDeltaNetAttention
 from vllm.model_executor.layers.mamba.mamba_mixer2 import mamba_v2_sharded_weight_loader
 from vllm.model_executor.layers.mamba.mamba_utils import (
@@ -787,6 +788,7 @@ class ChunkGatedDeltaRule(CustomOp):
 
 @PluggableLayer.register("qwen_gated_delta_net_attention")
 class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
+    _qkvzba = None  # [ba-fuse] (weights, scales) once _fuse_qkvzba ran at load time
     _pov_pre = None  # [pov-pre] set by pov's tail, consumed by forward_cuda
     def get_state_shape(
         self,
@@ -889,6 +891,8 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             quant_config=self.quant_config,
             prefix=f"{prefix}.in_proj_ba",
         )
+        if os.environ.get("QWEN4_GDN_BA_FUSE", "0") == "1":
+            self.in_proj_ba._w8_loaded = self._fuse_qkvzba  # [ba-fuse] called by Qwen4ExpW8LinearMethod
         self.disable_tp_for_ba_proj = self.maybe_disable_tp(self.quant_config)
         # Opt-in, for callers outside torch.compile (compiled callers would need a
         # custom op or Dynamo stream tracing; not validated). Plain cuBLAS ba GEMM only:
@@ -1019,6 +1023,16 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         )
         if self.speculative_config is not None:
             logger.info_once("GDN spec decode kernel: %s", self.gdn_decode_kernel)
+        # [gdnlazy] log per-token updates instead of storing the state after every draft token
+        self._lz_log = None
+        if gdn_lazy.ENABLED:
+            reason = gdn_lazy.unsupported_reason(self, vllm_config)
+            if reason is None:
+                gdn_lazy.attach(self, vllm_config)
+                logger.info_once("GDN one-launch decode: QWEN4_GDN_LAZY=%s, ring of %d tokens", gdn_lazy.MODE, gdn_lazy.CAP)
+            else:
+                assert gdn_lazy.KERNEL_STATE is None, reason
+                logger.warning_once("GDN one-launch decode: off, %s", reason)
         # Cached-decode kernel (reuses the engine-level mamba_* flags). When
         # enabled, the paged GDN page grows to 5 tensors and the non-spec decode
         # branch decodes through fused_recurrent_gated_delta_rule_replayssm.
@@ -1551,6 +1565,10 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         if pre is not None and qkvz_input is None and pre[0].shape[0] == num_tokens:
             self._pov_pre = None
             mixed_qkvz, ba = pre
+        elif num_tokens <= 16 and qkvz_input is None and (fused := self._qkvzba) is not None:
+            n_qkvz = self.in_proj_qkvz.weight.shape[0]
+            proj = torch.ops.vllm.qwen4_w8_gemm(hidden_states, *fused)
+            mixed_qkvz, ba = proj[:, :n_qkvz], proj[:, n_qkvz:]
         elif self._ba_stream is None:
             mixed_qkvz, _ = self.in_proj_qkvz(qkvz_in)
             ba, _ = self.in_proj_ba(hidden_states)
@@ -1657,6 +1675,23 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         # Part 3: Output Projection
         # ============================================================
         return self._output_projection(core_attn_out, z)
+
+    def _fuse_qkvzba(self) -> None:
+        """[ba-fuse] int8 weights and scales of in_proj_qkvz and in_proj_ba as one row-stacked matrix, for one
+        decode GEMV launch instead of two on two streams (QWEN4_GDN_BA_FUSE=1; same per-row math). Both layers'
+        parameters become views of it, so nothing is stored twice. Called when in_proj_ba's int8 weight is ready."""
+        p, r = self.in_proj_qkvz, self.in_proj_ba
+        if (
+            hasattr(p, "w8_scale") and hasattr(r, "w8_scale")
+            and p.bias is None and r.bias is None
+            and p.weight.shape[1] == r.weight.shape[1]
+        ):
+            n = p.weight.shape[0]
+            q = torch.cat([p.weight.data, r.weight.data])
+            s = torch.cat([p.w8_scale.data, r.w8_scale.data])
+            p.weight.data, r.weight.data = q[:n], q[n:]
+            p.w8_scale.data, r.w8_scale.data = s[:n], s[n:]
+            self._qkvzba = (q, s)
 
     def pov_split_metadata(self, mixed_qkvz: torch.Tensor) -> GDNAttentionMetadata | None:
         """[pov-split] This step's metadata when its prefill can run per token part, else None: exactly
@@ -2306,6 +2341,8 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
 
         # 1.1: Process the multi-query part
         if spec_sequence_masks is not None:
+            # [gdnlazy] only batches with prefill rows may get here: the runner materialized the states for those
+            assert gdn_lazy.STATE is None or attn_metadata.num_prefills > 0
             # spec_state_indices_tensor is always set when spec_sequence_masks is set
             assert spec_state_indices_tensor is not None
             mixed_qkv_spec = causal_conv1d_update(
@@ -3024,6 +3061,15 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             if is_conv_state_dim_first()
             else self.kv_cache[0].transpose(-1, -2)
         )
+        if self._lz_log is not None:
+            gdn_lazy.decode(
+                layer=self, mixed_qkv=mixed_qkv[:num_actual_tokens], a=a[:num_actual_tokens],
+                b=b[:num_actual_tokens], state_indices=state_indices[:num_requests],
+                cu_seqlens=cu_seqlens[: num_requests + 1], num_accepted_tokens=num_accepted_tokens[:num_requests],
+                conv_state=self.kv_cache[0], state=self.kv_cache[1], output_gate=output_gate[:num_actual_tokens],
+                out=core_attn_out[:num_actual_tokens],
+            )
+            return
         conv_weights = self.conv1d.weight.view(
             self.conv1d.weight.size(0), self.conv1d.weight.size(2)
         )

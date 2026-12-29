@@ -765,6 +765,25 @@ def _select_config(
 # overlaps the previous range's transfer. Rows are independent; at prefill row counts the sm_86 table runs
 # one split (no merge), so each row's math is the same as in one call.
 _POV_ROWS = None
+# [mtp-rows] Set by the draftw8 overlay's mtp.py (QWEN4_MTP_PREFILL_ROWS=1) around the MTP layer's draft prefill:
+# (num_rows, row indices). Only those rows' attention is computed (the caller reads no other row of the output).
+_ROW_SUBSET = None
+
+
+def _row_subset_attention(
+    q, k_cache, v_cache, indices, block_table, token_to_req, out, k_scale, v_scale,
+    output_gate, positions, compress_ratio,
+) -> torch.Tensor:
+    global _ROW_SUBSET
+    rows, _ROW_SUBSET = _ROW_SUBSET[1], None
+    if out is None:
+        out = torch.empty(q.shape, dtype=torch.bfloat16, device=q.device)
+    out[rows] = qsa_sparse_paged_attention(
+        q[rows], k_cache, v_cache, indices[rows], block_table, token_to_req[rows], False,
+        None, k_scale, v_scale, output_gate=output_gate[rows],
+        positions=None if positions is None else positions[rows], compress_ratio=compress_ratio,
+    )
+    return out
 
 
 def _pov_rows_attention(
@@ -821,6 +840,16 @@ def qsa_sparse_paged_attention(
     `[rows, selection_width]` resolved physical rows of the supplied cache
     view, which split-K reads without the block table.
     """
+    if (
+        _ROW_SUBSET is not None
+        and use_prefill_config
+        and valid_counts is None
+        and q.shape[0] == _ROW_SUBSET[0]
+    ):
+        return _row_subset_attention(
+            q, k_cache, v_cache, indices, block_table, token_to_req, out, k_scale,
+            v_scale, output_gate, positions, compress_ratio,
+        )
     if (
         _POV_ROWS is not None
         and use_prefill_config

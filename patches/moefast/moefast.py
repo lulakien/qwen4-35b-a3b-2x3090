@@ -471,3 +471,58 @@ def runner_route(runner, hidden_states: torch.Tensor):
         w, ids, al = route(None, None, logits, st["top_k"], st["renorm"], pad)
     stash(ids, st["E"], al)
     return w, ids
+
+
+# ------------------------------------------------------------------------------------------------ [sumadd]
+# Marlin's top-k reduction (moe_sum) + the shared-expert add as one launch (QWEN4_MOEFAST_SUMADD=1). The runner arms
+# `sumadd_begin()` when it will add shared + routed itself; the Marlin finalizer then stashes the per-route rows
+# instead of summing, and the runner's add runs `sumadd_finish()`. Same arithmetic as the two stock ops: fp32 sum in
+# route order, round to bf16, add the shared output, round to bf16.
+SUMADD = os.environ.get("QWEN4_MOEFAST_SUMADD", "0") == "1"
+SUMADD_MAX_M = 32
+_sumadd: dict = {"armed": False, "rows": None, "out": None}
+
+
+@triton.jit
+def _moe_sum_add_kernel(r_ptr, s_ptr, o_ptr, K, TOPK: tl.constexpr, BN: tl.constexpr):
+    m = tl.program_id(0)
+    n = tl.program_id(1) * BN + tl.arange(0, BN)
+    r = r_ptr + (m * TOPK) * K + n
+    acc = tl.zeros([BN], dtype=tl.float32)
+    for _ in tl.static_range(TOPK):
+        acc += tl.load(r).to(tl.float32)
+        r += K
+    s = tl.load(s_ptr + m * K + n).to(tl.float32)
+    tl.store(o_ptr + m * K + n, (s + acc.to(tl.bfloat16).to(tl.float32)).to(tl.bfloat16))
+
+
+def moe_sum_add(rows: torch.Tensor, shared: torch.Tensor) -> torch.Tensor:
+    """rows [M, TOPK, K], shared [M, K] (bf16, contiguous) -> shared + bf16(sum over TOPK)."""
+    M, topk, K = rows.shape
+    out = torch.empty_like(shared)
+    _moe_sum_add_kernel[(M, K // 256)](rows, shared, out, K, TOPK=topk, BN=256, num_warps=4)
+    return out
+
+
+def sumadd_begin(ok: bool) -> None:
+    _sumadd.update(armed=bool(SUMADD and ok), rows=None, out=None)
+
+
+def sumadd_stash(rows: torch.Tensor, output: torch.Tensor, expert_map) -> bool:
+    """Called where Marlin would reduce over top-k; True = the reduction is deferred to sumadd_finish."""
+    if not _sumadd["armed"] or expert_map is not None or rows.dtype != torch.bfloat16 or rows.dim() != 3 \
+            or rows.shape[0] > SUMADD_MAX_M or rows.shape[2] % 256 or not rows.is_contiguous():
+        return False
+    _sumadd.update(armed=False, rows=rows, out=output)
+    return True
+
+
+def sumadd_finish(shared: torch.Tensor, routed: torch.Tensor) -> torch.Tensor:
+    rows, out = _sumadd["rows"], _sumadd["out"]
+    _sumadd.update(armed=False, rows=None, out=None)
+    if rows is None:
+        return shared + routed
+    assert out.data_ptr() == routed.data_ptr() and out.shape == routed.shape, "sumadd: unexpected routed output"
+    if shared.dtype == torch.bfloat16 and shared.is_contiguous() and shared.shape == routed.shape:
+        return moe_sum_add(rows, shared)
+    return shared + torch.sum(rows, dim=1).to(shared.dtype)

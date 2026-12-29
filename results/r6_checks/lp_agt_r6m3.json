@@ -1,0 +1,65 @@
+{
+ "tokens": 21908,
+ "mean_abs_dlogprob": 0.010037656985208407,
+ "p99_abs_dlogprob": 0.2413270999999999,
+ "top1_agreement": 0.9914643052766113,
+ "nll_ref": 0.17610099049244485,
+ "nll_new": 0.17637011998264915,
+ "meta": {
+  "timestamp": "2026-12-29T18:36:33+03:00",
+  "base": "http://127.0.0.1:8020",
+  "model": "qwen4-35b-a3b-w4a16",
+  "python": "3.14.10",
+  "gpus": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 252.94,
+    "clocks_sm": 1890,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22719,
+    "temperature_gpu": 64.03,
+    "utilization_gpu": 99
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 250.55,
+    "clocks_sm": 1890,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22572,
+    "temperature_gpu": 59.75,
+    "utilization_gpu": 100
+   }
+  ],
+  "host_memory": {
+   "total_mib": 61396,
+   "available_mib": 14471,
+   "used_mib": 46925
+  },
+  "server_models": {
+   "object": "list",
+   "data": [
+    {
+     "id": "qwen4-35b-a3b-w4a16",
+     "object": "model",
+     "created": 1798558593,
+     "owned_by": "vllm-frontend-rs",
+     "root": "/models/model",
+     "parent": null,
+     "max_model_len": 262144
+    }
+   ]
+  },
+  "args": {
+   "mode": "compare",
+   "ref": "/home/eren/ai/qwen4-35b-3090/results/split_quality/ref_long_det.json",
+   "out": "results/lp_agt_r6m3.json",
+   "long": 80000
+  }
+ }
+}

@@ -586,6 +586,8 @@ class Qwen4ExpW8LinearMethod(UnquantizedLinearMethod):
         q, s = _W8.quantize(layer.weight.data)
         layer.weight = torch.nn.Parameter(q, requires_grad=False)
         layer.w8_scale = torch.nn.Parameter(s, requires_grad=False)
+        if (hook := getattr(layer, "_w8_loaded", None)) is not None:  # [ba-fuse] see qwen_gdn_linear_attn.py
+            hook()
 
     def apply(self, layer: nn.Module, x: torch.Tensor, bias: torch.Tensor | None = None) -> torch.Tensor:
         out = torch.ops.vllm.qwen4_w8_gemm(x, layer.weight, layer.w8_scale)

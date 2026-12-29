@@ -6,6 +6,7 @@ from collections.abc import Iterable
 from itertools import islice
 
 import os
+import sys
 import torch
 from torch import nn
 from transformers import Qwen4ExpConfig, Qwen4ExpTextConfig
@@ -114,8 +115,10 @@ _QSA_LAYER_TYPES = ("qwen_sparse_attention", "indexed_attention")
 # overlaps each half's copy-engine all-reduce (patches/pov/cear.py start/finish) with the other half's
 # HC + MoE compute. Smaller batches (decode, CUDA graph capture) take the plain path with the usual
 # tensor_model_parallel_all_reduce (hostar / NCCL), so decode numerics are unchanged.
+logger = __import__("logging").getLogger(__name__)
 _POV = os.environ.get("QWEN4_PREFILL_OVERLAP", "0") == "1"
 _POV_MIN_TOKENS = int(os.environ.get("QWEN4_POV_MIN_TOKENS", "1024"))
+_LMHEAD_PIPE = [tuple(int(x) for x in p.split("+")) for p in os.environ.get("QWEN4_LMHEAD_PIPE", "").split("/") if p]
 _POV_SPLITS = max(2, int(os.environ.get("QWEN4_POV_SPLITS", "2")))
 _POV_LAYERS: dict[str, nn.Module] = {}
 # [pov-pipe] Cross-layer pipelining (QWEN4_POV_PIPE=1): the tail also runs the next layer's attention
@@ -142,6 +145,44 @@ _POV_PRE_QSA = _POV_PIPE and os.environ.get("QWEN4_POV_PRE_QSA", "0") == "1"
 _POV_QSA_PRE: dict[str, torch.Tensor] = {}
 _POV_ATTN: dict[str, dict] = {}
 _POV_SPLIT_SEEN: set = set()
+# [hcsp] QWEN4_POV_HCSP=1 (needs QWEN4_POV_PIPE): the hyper-connection work (combine, norm, down/up GEMMs, gate mix)
+# is replicated math - without this both ranks run it on every token. Here each rank keeps the residual streams of
+# its own rows of every part only: each per-part all-reduce becomes a reduce-scatter (peer rows out, own rows in),
+# the HC mix runs on the own rows, and the mixed block input is all-gathered (same PCIe bytes in total). The HC
+# kernels run on their own stream, so part i's reduce-scatter + mix + all-gather overlap part i+1's attention / MoE.
+# Active from the first pipelined layer to the last; the last layer's tail gathers the streams again.
+# QWEN4_POV_HCSP_FRAC: rank 0's share of the rows (balances the two GPUs), rounded to QWEN4_POV_HCSP_ALIGN rows.
+_POV_HCSP = _POV_PIPE and os.environ.get("QWEN4_POV_HCSP", "0") == "1"
+_POV_HCSP_FRAC = float(os.environ.get("QWEN4_POV_HCSP_FRAC", "0.5"))
+_POV_HCSP_ALIGN = int(os.environ.get("QWEN4_POV_HCSP_ALIGN", "128"))
+_POV_HCSP_PRIO = int(os.environ.get("QWEN4_POV_HCSP_PRIO", "-1"))
+_POV_HCSP_FUSED = os.environ.get("QWEN4_POV_HCSP_FUSED", "1") == "1"
+_POV_MOESUM = os.environ.get("QWEN4_POV_MOESUM", "0") == "1"
+_POV_SP: dict[str, dict] = {}  # layer -> {"hs", "inj", "bi", "mlp"} per part, see _sp_hc
+_POV_SP_STREAM: list = [None]
+# QWEN4_POV_HCSP_STREAM=1: every HC mix on its own (high-priority) stream. 0: on the main stream, issued at a fixed
+# point inside the next part's work (after in_proj, or between the two Marlin GEMMs: ~1 ms in, when the
+# reduce-scatter has landed), since a Marlin launch holds every SM for ~0.8 ms and a second stream waits for it
+# between any two of its kernels. The mix that overlaps the long QSA kernel stays on the HC stream either way.
+_POV_HCSP_STREAM = os.environ.get("QWEN4_POV_HCSP_STREAM", "0") == "1"
+_POV_HCSP_MID = os.environ.get("QWEN4_POV_HCSP_MID", "1") == "1"  # debugging: 0 = no mix between the Marlin GEMMs
+_POV_HCSP_SIDE = os.environ.get("QWEN4_POV_HCSP_SIDE", "1") == "1"  # debugging: 0 = no HC-stream mix at QSA either
+_POV_SP_JOBS: list = []
+
+
+def _sp_poll() -> None:
+    """[hcsp] Issue the deferred HC mixes here, on the current stream."""
+    while _POV_SP_JOBS:
+        _POV_SP_JOBS.pop(0)()
+
+
+def _sp_issue(job, side: bool = False) -> None:
+    """[hcsp] Run an HC mix job(stream) on the HC stream now, or defer it to the next _sp_poll()."""
+    if side or _POV_HCSP_STREAM:
+        _sp_poll()  # keep the collectives in order
+        job(True)
+    else:
+        _POV_SP_JOBS.append(lambda: job(False))
 
 
 def _pov_bounds(n: int) -> list[tuple[int, int]]:
@@ -155,6 +196,256 @@ def _pov_ce():
     from vllm.distributed.parallel_state import get_tp_group
 
     return getattr(get_tp_group().device_communicator, "ce_ar", None)
+
+
+def _sp_rows(a: int, b: int) -> tuple[tuple[int, int], tuple[int, int]]:
+    """[hcsp] (own rows, peer rows) of part [a, b), relative to a."""
+    from vllm.distributed.parallel_state import get_tp_group
+
+    n = b - a
+    k = round(n * _POV_HCSP_FRAC / _POV_HCSP_ALIGN) * _POV_HCSP_ALIGN
+    k = min(max(k, 1), n - 1)
+    halves = ((0, k), (k, n))
+    rank = get_tp_group().rank_in_group
+    return halves[rank], halves[1 - rank]
+
+
+def _sp_weight(mod: nn.Module) -> torch.Tensor | None:
+    """[hcsp] bf16 weight of a plain replicated linear (w8dense: dequantized), None for anything else (LoRA, ...)."""
+    if type(mod).__name__ not in ("ReplicatedLinear", "MergedColumnParallelLinear"):
+        return None
+    w = getattr(mod, "weight", None)
+    if w is None or getattr(mod, "bias", None) is not None:
+        return None
+    if w.dtype == torch.int8 and hasattr(mod, "w8_scale"):
+        from vllm.models.qwen4_exp.nvidia import low_latency_gemm as llg
+
+        return llg._W8.dequant(w, mod.w8_scale)
+    return w if w.dtype == torch.bfloat16 else None
+
+
+def _sp_stream(device: torch.device) -> torch.cuda.Stream:
+    if _POV_SP_STREAM[0] is None:
+        _POV_SP_STREAM[0] = torch.cuda.Stream(device, priority=_POV_HCSP_PRIO)
+    return _POV_SP_STREAM[0]
+
+
+def _sp_new(rows, n: int, like: torch.Tensor) -> dict:
+    """[hcsp] State of a layer with row-sharded streams: per part streams, injection, all-gather handles of the
+    attention mix ("bi", into the whole-chunk buffer "x") and of the MLP mix ("mlp")."""
+    with torch.cuda.stream(_sp_stream(like.device)):
+        x = like.new_empty(n, like.shape[1])
+    k = len(rows)
+    return {"hs": [None] * k, "inj": [None] * k, "bi": [None] * k, "mlp": [None] * k, "rows": rows, "x": x,
+            "used": [()] * k}
+
+
+def _sp_hc(hc, hs: torch.Tensor, inj: torch.Tensor, rs, ce, rows, last: bool, out=None, side=True):
+    """[hcsp] On the HC stream: finish the reduce-scatter `rs` of the pending block output, combine it into this
+    rank's residual streams, mix, and start the all-gather of the mixed block input. Per row the same math as
+    GatedResidual.combine_and_mix; QWEN4_POV_HCSP_FUSED=1 folds the reduce-scatter's add into the combine and the
+    gate mix into the up GEMM (both bit-identical, hcsp_ops.py). `last`: the last part of this mix (the dequantized
+    weights are kept between the parts). The all-gather handle keeps every tensor read here alive (cear.py has the
+    lifetime rule). `side`: on the HC stream, else on the current one. Returns (streams, injection, all-gather handle)."""
+    from vllm.models.qwen4_exp.nvidia.ops import hc as hc_ops
+
+    own, peer = rows
+    with torch.cuda.stream(_sp_stream(hs.device) if side else None):
+        # First of all: this waits for the main stream. Until then nothing may run on the HC stream, not even the
+        # weight dequantization below - its buffer can be a block the main stream has not finished with.
+        (part, got), used = ce.finish_rs(rs, add=False)
+        weights = None
+        if _POV_HCSP_FUSED:
+            weights = hc.__dict__.pop("_sp_w", None)
+            if weights is not None and not side:
+                # part 0 may have dequantized them on the HC stream (QSA); usually already waited for by _sp_take
+                torch.cuda.current_stream().wait_stream(_sp_stream(hs.device))
+            if weights is None:
+                weights = (_sp_weight(hc.input_mix_weight_down_block_inject), _sp_weight(hc.input_mix_weight_up))
+            if not last:
+                hc.__dict__["_sp_w"] = weights
+            if weights[0] is None or weights[1] is None:
+                weights = None
+        if out is None:
+            out = hs.new_empty(own[1] - own[0] + peer[1] - peer[0], hc.hidden_size)
+        mine = out[own[0]:own[1]]
+        if weights is not None:
+            from vllm.models.qwen4_exp.nvidia.ops import hcsp_ops
+
+            hs2, xn = hcsp_ops.combine_norm_sum(
+                hs, part, got, inj, hc.hc_norm.weight, hc.config.rms_norm_eps, hc.hc_count
+            )
+            down = hcsp_ops.mm_rows(xn, weights[0])
+            lowrank, inj2, _ = down.split([hc.hc_lowrank, hc.hc_count, hc.pad_size], dim=-1)
+            hcsp_ops.up_gate_mix(hc_ops.hc_silu(lowrank, hc.hc_count), xn, weights[1], mine)
+        else:
+            hs2, xn = hc_ops.hc_combine_norm(
+                hs, got.add_(part), inj, hc.hc_norm.weight, hc.config.rms_norm_eps, hc.hc_count
+            )
+            lowrank, inj2 = hc._down_and_inject(xn)
+            gate = hc.input_mix_weight_up(lowrank)
+            # hc_gate_mix() straight into this rank's rows of the gathered buffer
+            hc_ops._hc_gate_mix_kernel[(gate.shape[0], -(-hc.hidden_size // 512))](
+                xn, gate, mine, xn.stride(0), gate.stride(0), out.stride(0),
+                gate.shape[1], hc.hc_count, 512, launch_pdl=False,
+            )
+        return hs2, inj2, ce.start_ag(out, own, peer, (*used, hs, inj))
+
+
+def _sp_mlp(layer: nn.Module, x: torch.Tensor) -> torch.Tensor:
+    """[hcsp] layer.mlp(x) with the routed sum, the shared expert's sigmoid gate and their add in one kernel
+    (QWEN4_POV_MOESUM=1; fp32 without the two intermediate bf16 roundings, as stock vLLM does at TP1). Needs the
+    moefast overlay's marlin_moe.py; anything unexpected takes layer.mlp."""
+    mm = sys.modules.get("vllm.model_executor.layers.fused_moe.experts.marlin_moe")
+    if _POV_HCSP_MID and _POV_SP_JOBS and mm is not None and hasattr(mm, "PREFILL_MID"):
+        mm.PREFILL_MID[0] = _sp_poll
+        try:
+            return _sp_mlp_run(layer, x, mm)
+        finally:
+            mm.PREFILL_MID[0] = None
+    return _sp_mlp_run(layer, x, mm)
+
+
+def _sp_mlp_run(layer: nn.Module, x: torch.Tensor, mm) -> torch.Tensor:
+    mlp = layer.mlp
+    runner = mlp.experts
+    shared = getattr(mlp, "shared_expert", None)
+    if (
+        not _POV_MOESUM or mm is None or not hasattr(mm, "PREFILL_SUM") or shared is None
+        or getattr(runner, "_shared_experts", None) is None or runner.gate is None or runner._fse_fuse_gate
+        or runner.routed_output_transform is not None or runner.routed_scaling_factor != 1.0
+        or runner.routed_experts.quant_method.is_monolithic or runner.moe_config.dp_size > 1
+        or getattr(shared, "expert_gate", None) is None
+    ):
+        return mlp(x)
+    from vllm.models.qwen4_exp.nvidia.ops import hcsp_ops
+
+    runner.routed_experts._ensure_moe_quant_config_init()
+    out, gate = mlp._ungated_shared_expert(x)
+    logits, _ = runner.gate(x)
+    weights, ids = runner.router.select_experts(
+        hidden_states=x, router_logits=logits,
+        topk_indices_dtype=runner._quant_method.topk_indices_dtype, input_ids=None,
+    )
+    fused = []
+
+    def moe_sum(routed, _):
+        # not into the given output: that is vLLM's MoE workspace, which the next part's MoE overwrites while this
+        # part's reduce-scatter still reads it
+        fused.append(hcsp_ops.moe_sum_shared(routed, out, gate, torch.empty_like(x)))
+
+    mm.PREFILL_SUM[0] = moe_sum
+    try:
+        routed = runner.routed_experts.forward_modular(x=x, topk_weights=weights, topk_ids=ids)
+    finally:
+        mm.PREFILL_SUM[0] = None
+    return fused[0] if fused else routed + out * torch.sigmoid(gate)
+
+
+def _sp_mix(hc, src: dict, dst: dict, slot: str, i: int, x: torch.Tensor, ce, out=None, side: bool = False) -> None:
+    """[hcsp] Part i's block output x is ready: start its reduce-scatter and issue the HC mix that consumes it.
+    Streams come from src, results go to dst ("hs", "inj" and the all-gather handle in dst[slot])."""
+    _sp_poll()
+    rows = src["rows"][i]
+    rs = ce.start_rs(x, *rows, keep=src["used"][i])
+    hs, inj = src["hs"][i], src["inj"][i]
+    src["used"][i], src["hs"][i], src["inj"][i] = (), None, None
+
+    def job(on_side: bool) -> None:
+        dst["hs"][i], dst["inj"][i], dst[slot][i] = _sp_hc(
+            hc, hs, inj, rs, ce, rows, i + 1 == len(src["rows"]), out, on_side
+        )
+
+    _sp_issue(job, side)
+
+
+def _sp_take(sp: dict, slot: str, i: int, ce) -> torch.Tensor:
+    """[hcsp] The all-gathered mix of part i, ready on the current stream."""
+    if sp[slot][i] is None:
+        _sp_poll()
+    x, sp["used"][i] = ce.finish_ag(sp[slot][i])
+    sp[slot][i] = None
+    return x
+
+
+def _sp_after_attn(layer: nn.Module, sp: dict, i: int, out: torch.Tensor, ce, side: bool = False) -> None:
+    """[hcsp] Part i of `layer`'s attention output is ready: reduce-scatter it and issue the MLP mix."""
+    _sp_mix(layer.mlp_hyper_connection, sp, sp, "mlp", i, out, ce, side=side)
+
+
+def _sp_tail(layer: nn.Module, layer_name: str, sp: dict, attn_partial: torch.Tensor, split, bounds, ce):
+    """[hcsp] _pov_tail for a layer whose residual streams are sharded by rows."""
+    n = attn_partial.shape[0]
+    if split is None:  # attention ran unsplit
+        for i, (a, b) in enumerate(bounds):
+            _sp_after_attn(layer, sp, i, attn_partial[a:b], ce)
+    nxt = _POV_NEXT.get(layer_name) if _POV_STATE["active"] else None
+    if nxt is not None:
+        nsp = _sp_new(sp["rows"], n, attn_partial)
+        for i, (a, b) in enumerate(bounds):
+            m_i = _sp_mlp(layer, _sp_take(sp, "mlp", i, ce))
+            _sp_mix(nxt.attn_hyper_connection, sp, nsp, "bi", i, m_i, ce, nsp["x"][a:b])
+        return _sp_next_attn(nxt, nsp, n, attn_partial, bounds, ce)
+    # last pipelined layer: gather the residual streams while the MoE runs, then return whole tensors
+    _sp_poll()
+    width = sp["hs"][0].shape[1]
+    with torch.cuda.stream(_sp_stream(attn_partial.device)):
+        full = attn_partial.new_empty(n, width)
+        full_inj = attn_partial.new_empty(n, sp["inj"][0].shape[1])
+    handles, moe = [], []
+    st = _sp_stream(attn_partial.device)
+    st.wait_stream(torch.cuda.current_stream())  # same rule: the copies below write recycled blocks
+    for i, (a, b) in enumerate(bounds):
+        own, peer = sp["rows"][i]
+        with torch.cuda.stream(_sp_stream(attn_partial.device)):
+            full[a + own[0]:a + own[1]].copy_(sp["hs"][i])
+            full_inj[a + own[0]:a + own[1]].copy_(sp["inj"][i])
+            handles.append(ce.start_ag(full[a:b], own, peer))
+            handles.append(ce.start_ag(full_inj[a:b], own, peer))
+        handles.append((sp["hs"][i], sp["inj"][i]))
+        x = _sp_take(sp, "mlp", i, ce)
+        handles.append(x)
+        moe.append(ce.start(_sp_mlp(layer, x)))
+    moe = torch.cat([ce.finish(h) for h in moe])
+    for h in handles:  # past these waits everything held in `handles` can go
+        if isinstance(h, tuple) and len(h) == 3:
+            ce.finish_ag(h)
+    return full, moe, full_inj
+
+
+def _sp_next_attn(nxt: nn.Module, nsp: dict, n: int, like: torch.Tensor, bounds, ce):
+    """[hcsp] The part of the tail that feeds the next layer's attention from the all-gathered mixes."""
+    name = nxt._pov_name
+    _POV_SP[name] = nsp
+    _POV_CARRY[name] = (None, None, bounds)
+    sp = _pov_split_begin(nxt, like)
+    qpre = _pov_qsa_pre_alloc(nxt, n, like)
+    for i in range(len(bounds)):
+        if i and qpre is not None and not _POV_HCSP_STREAM:
+            # nothing else can fill the wait for this part's all-gather: project the own rows meanwhile
+            _sp_poll()
+            a = bounds[i][0]
+            x = nsp["bi"][i][0]
+            for k, (u, v) in enumerate(nsp["rows"][i]):  # own rows, then the peer's
+                if k:
+                    _sp_take(nsp, "bi", i, ce)
+                _pov_linear_into(nxt.self_attn.qkv_proj, x[u:v], qpre[a + u:a + v])
+            continue
+        bi_i = _sp_take(nsp, "bi", i, ce)
+        if sp is not None:
+            _pov_split_part(nxt, sp, i, bi_i, nsp)
+        elif qpre is not None:
+            a, b = bounds[i]
+            _pov_linear_into(nxt.self_attn.qkv_proj, bi_i, qpre[a:b])
+            _sp_poll()
+    x, nsp["x"] = nsp["x"], None
+    if qpre is not None:
+        _POV_QSA_PRE[name] = qpre
+    if sp is not None:
+        sp["bi"] = x
+        _POV_ATTN[name] = sp
+        return like, sp["out"], x
+    return like, x, x
 
 
 def _pov_tail(
@@ -179,6 +470,11 @@ def _pov_tail(
     if split is not None and (plain or split["bounds"] != bounds
                               or split["out"].data_ptr() != attn_partial.data_ptr()):
         raise RuntimeError(f"pov-split: {layer_name} split attention does not match its tail")
+    sp_in = _POV_SP.pop(layer_name, None)
+    if sp_in is not None:  # [hcsp]
+        if plain or carry is None or carry[2] != bounds or not moe_partial:
+            raise RuntimeError(f"hcsp: {layer_name} got sharded streams it cannot continue")
+        return _sp_tail(layer, layer_name, sp_in, attn_partial, split, bounds, ce)
     if carry is not None and (plain or carry[2] != bounds):
         hidden_states, injection = torch.cat(carry[0]), torch.cat(carry[1])
         carry = None
@@ -199,6 +495,11 @@ def _pov_tail(
     else:
         attn_h = [ce.start(attn_partial[a:b]) for a, b in bounds]
     hs, moe, inj = [], [], []
+    nxt = _POV_NEXT.get(layer_name) if _POV_STATE["active"] and moe_partial else None
+    nsp = None
+    if nxt is not None and _POV_HCSP and _T2W_TAP_MODE == "mix" and nxt._pov_moe_partial:
+        # [hcsp] shard the residual streams by rows from the next layer's attention mix on
+        nsp = _sp_new([_sp_rows(a, b) for a, b in bounds], n, attn_partial)
     for i, ((a, b), h) in enumerate(zip(bounds, attn_h)):
         hs_i, bi_i, inj_i = mlp_hc.combine_and_mix(
             carry[0][i] if carry else hidden_states[a:b],
@@ -206,10 +507,17 @@ def _pov_tail(
             carry[1][i] if carry else injection[a:b],
         )
         m_i = layer.mlp(bi_i)
+        if nsp is not None:
+            own = nsp["rows"][i][0]
+            src = {"hs": {i: hs_i[own[0]:own[1]]}, "inj": {i: inj_i[own[0]:own[1]]}, "used": {i: ()},
+                   "rows": nsp["rows"]}
+            _sp_mix(nxt.attn_hyper_connection, src, nsp, "bi", i, m_i, ce, nsp["x"][a:b])
+            continue
         hs.append(hs_i)
         inj.append(inj_i)
         moe.append(ce.start(m_i) if moe_partial else m_i)
-    nxt = _POV_NEXT.get(layer_name) if _POV_STATE["active"] and moe_partial else None
+    if nsp is not None:
+        return _sp_next_attn(nxt, nsp, n, attn_partial, bounds, ce)
     if nxt is not None:
         # [pov-pipe] mix part i into the next layer's attention input as soon as its MoE all-reduce
         # lands, so part i+1's transfer overlaps part i's HC work (per-token math, same kernels).
@@ -329,7 +637,7 @@ def _pov_split_begin(layer: nn.Module, like: torch.Tensor, pre=None) -> dict | N
     return st
 
 
-def _pov_split_part(layer: nn.Module, st: dict, i: int, x: torch.Tensor) -> None:
+def _pov_split_part(layer: nn.Module, st: dict, i: int, x: torch.Tensor, hcsp=None) -> None:
     """[pov-split] Part i of `layer`'s GDN attention: in_proj of the part's rows x (unless already
     projected), the attention core, out_proj into the part's rows, then start its all-reduce."""
     la = layer.linear_attn
@@ -337,8 +645,13 @@ def _pov_split_part(layer: nn.Module, st: dict, i: int, x: torch.Tensor) -> None
     if not st["projected"]:
         _pov_linear_into(la.in_proj_qkvz, x, st["qkvz"][a:b])
         _pov_linear_into(la.in_proj_ba, x, st["ba"][a:b])
+    if hcsp is not None:
+        _sp_poll()
     y = la.pov_attn_part(st["md"], st, a, b)
     _pov_linear_into(la.out_proj, y, st["out"][a:b])
+    if hcsp is not None:  # [hcsp] reduce-scatter + MLP mix of these rows instead of an all-reduce
+        _sp_after_attn(layer, hcsp, i, st["out"][a:b], st["ce"])
+        return
     st["h"].append(st["ce"].start(st["out"][a:b]))
 
 
@@ -352,7 +665,7 @@ def _pov_split_layer(layer: nn.Module, block_input: torch.Tensor) -> torch.Tenso
         return None
     la._pov_pre = None
     for i, (a, b) in enumerate(st["bounds"]):
-        _pov_split_part(layer, st, i, block_input[a:b])
+        _pov_split_part(layer, st, i, block_input[a:b], _POV_SP.get(layer._pov_name))
     _POV_ATTN[layer._pov_name] = st
     return st["out"]
 
@@ -419,9 +732,15 @@ def _pov_qsa_forward(
         return qsa.o_proj(flat)[0]
     ops, ce, bounds, out = split
     handles: list = []
+    hcsp = _POV_SP.get(layer._pov_name)  # [hcsp] sharded residual streams: reduce-scatter + MLP mix per part
 
     def project_and_send(a: int, b: int) -> None:
         _pov_linear_into(qsa.o_proj, flat[a:b], out[a:b])
+        if hcsp is not None:
+            # the next range is one ~5 ms kernel of short CTAs: mix beside it on the HC stream
+            _sp_after_attn(layer, hcsp, len(handles), out[a:b], ce, side=_POV_HCSP_SIDE and b < n)
+            handles.append(None)
+            return
         handles.append(ce.start(out[a:b]))
 
     ops._POV_ROWS = (n, bounds, project_and_send)
@@ -809,7 +1128,9 @@ class Qwen4ExpDecoderLayer(nn.Module):
                 hidden_states = torch.cat(_POV_CARRY[self._pov_name][0])
             if aux_out is not None and self._pov_name in _POV_ATTN:
                 # [pov-split] block_input was a placeholder; its parts are in the split state
-                block_input = torch.cat(_POV_ATTN[self._pov_name]["bi"])
+                block_input = _POV_ATTN[self._pov_name]["bi"]
+                if not isinstance(block_input, torch.Tensor):  # [hcsp] has it whole already
+                    block_input = torch.cat(block_input)
         elif prev_block_output is not None:
             hidden_states, block_input, injection = attn_hc.combine_and_mix(
                 hidden_states, prev_block_output, prev_injection
@@ -1133,6 +1454,8 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
         # [pov-pipe] deepstack adds to the materialized streams after a layer, so it stays unpipelined
         _POV_CARRY.clear()
         _POV_ATTN.clear()
+        _POV_SP.clear()
+        _POV_SP_JOBS.clear()
         _POV_QSA_PRE.clear()
         _POV_STATE["active"] = _POV_PIPE and deepstack_input_embeds is None
         for layer_idx, layer in islice(
@@ -1497,7 +1820,37 @@ class Qwen4ExpForCausalLM(
         )
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
+        logits = self._lmpipe_logits(hidden_states)
+        if logits is not None:
+            return logits
         return self.logits_processor(self.lm_head, hidden_states)
+
+    # [lmpipe] QWEN4_LMHEAD_PIPE="rows+rows+.../rows+..." (pov env, empty = off): the target lm_head as a few vocabulary
+    # slices (each plan adds up to the shard's rows; the first plan is for <= 4 logit rows, the last for more) whose TP2
+    # all-gather overlaps the next slice (cear.head_gather). Same weights, same full logits on both ranks; only the GEMM
+    # split differs, so every sampling feature works as before.
+    def _lmpipe_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
+        if not _LMHEAD_PIPE:
+            return None
+        lp, head = self.logits_processor, self.lm_head
+        ce = self.__dict__.get("_lmpipe_ce", 0)
+        if ce == 0:
+            from vllm.distributed.parallel_state import get_tp_group
+
+            ce = getattr(get_tp_group().device_communicator, "ce_ar", None)
+            ok = (ce is not None and hasattr(ce, "head_gather") and type(lp).forward is LogitsProcessor.forward
+                  and lp.soft_cap is None and lp.scale == 1.0 and not lp.logits_as_input
+                  and all(sum(p) == head.weight.shape[0] for p in _LMHEAD_PIPE)
+                  and lp.head_dtype in (None, head.weight.dtype) and getattr(head, "bias", None) is None
+                  and type(head.quant_method).__name__ in ("UnquantizedEmbeddingMethod", "UnquantizedLinearMethod"))
+            ce = ce if ok else None
+            logger.warning("lmpipe: lm_head all-gather pipeline %s (slices %s, head %s, %s)", "on" if ok else "OFF",
+                           _LMHEAD_PIPE, tuple(head.weight.shape), type(head.quant_method).__name__)
+            self.__dict__["_lmpipe_ce"] = ce
+        if ce is None:
+            return None
+        logits = ce.head_gather(hidden_states, head.weight, _LMHEAD_PIPE[0 if hidden_states.shape[0] <= 4 else -1])
+        return None if logits is None else logits[..., : lp.org_vocab_size]
 
     def get_mtp_target_hidden_states(self) -> torch.Tensor | None:
         return self.model._mtp_hidden_buffer

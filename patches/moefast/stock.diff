@@ -1,5 +1,5 @@
---- ref/vllm-image/model_executor/layers/fused_moe/runner/moe_runner.py	2026-12-03 15:37:01.000000000 +0300
-+++ patches/moefast/moe_runner.py	2026-12-04 19:29:03.382182695 +0300
+--- a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
++++ b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 @@ -67,6 +67,13 @@
  
  logger = init_logger(__name__)
@@ -24,7 +24,40 @@
                  hidden_states=hidden_states,
                  router_logits=router_logits,
                  topk_indices_dtype=self._quant_method.topk_indices_dtype,
-@@ -1003,6 +1011,10 @@
+@@ -789,6 +797,16 @@
+             )
+         )
+ 
++        if _moefast is not None:  # [moefast] sumadd: defer the top-k sum to the shared-expert add below
++            _moefast.sumadd_begin(
++                self._shared_experts is not None
++                and self.routed_output_transform is None
++                and og_hidden_dim_pre_xform is None
++                and self.routed_scaling_factor == 1.0
++                and not self._fused_output_is_reduced
++                and self.moe_config.dp_size == 1
++                and not self.moe_config.is_sequence_parallel
++            )
+         result = self._forward_entry(
+             hidden_states,
+             router_logits,
+@@ -848,9 +866,12 @@
+             )
+         else:
+             fused_output = self.apply_routed_output_transform(fused_output)
+-            result = (
+-                fused_output if shared_output is None else shared_output + fused_output
+-            )
++            if shared_output is None:
++                result = fused_output
++            elif _moefast is not None:  # [moefast] sumadd (plain add unless the top-k sum was deferred)
++                result = _moefast.sumadd_finish(shared_output, fused_output)
++            else:
++                result = shared_output + fused_output
+ 
+         result = self._maybe_reduce_final_output(
+             result, og_hidden_dim_post_xform, fused_output_is_reduced
+@@ -1003,6 +1024,10 @@
                  router_logits = dispatch_unquantized_gemm()(
                      self, hidden_states, self._combined_gate_weight, None
                  )
@@ -35,9 +68,9 @@
              else:
                  router_logits, _ = self.gate(hidden_states)
  
---- ref/vllm-image/model_executor/layers/fused_moe/experts/marlin_moe.py	2026-12-03 15:37:01.000000000 +0300
-+++ patches/moefast/marlin_moe.py	2026-12-04 18:56:01.320883674 +0300
-@@ -55,6 +55,13 @@
+--- a/vllm/model_executor/layers/fused_moe/experts/marlin_moe.py
++++ b/vllm/model_executor/layers/fused_moe/experts/marlin_moe.py
+@@ -55,6 +55,19 @@
  from vllm.platforms import current_platform
  from vllm.scalar_type import ScalarType, scalar_types
  
@@ -48,12 +81,31 @@
 +    __import__("sys").path.insert(0, __import__("os").environ.get("QWEN4_MOEFAST_DIR", "/moefast"))
 +    import moefast as _moefast  # noqa: E402
 +
++
++
++# sm86 patch: one-shot replacement of the next moe_sum, fn(rows [M, topk, H], out [M, H]); set by pov's _sp_mlp
++PREFILL_SUM: list = [None]
++PREFILL_MID: list = [None]  # called between the two GEMMs while set
++_PREFILL_BSM = int(__import__("os").environ.get("QWEN4_MARLIN_PREFILL_BSM", "0"))
  
  def _fused_marlin_moe(
      hidden_states: torch.Tensor,
-@@ -310,13 +317,21 @@
+@@ -164,6 +177,9 @@
+             expert_map=expert_map,
+         )
+ 
++    if PREFILL_MID[0] is not None:
++        PREFILL_MID[0]()  # sm86 patch: queue other prefill work between the two GEMMs (pov overlay, model.py)
++
+     if output is None:
+         output = intermediate_cache3
+ 
+@@ -309,14 +325,24 @@
+     for block_size_m in [8, 16, 32, 48, 64]:
          if M * topk / E / block_size_m < 0.9:
              break
++    if _PREFILL_BSM and M >= 1024:  # sm86 patch: prefill experiment, less padding per expert segment
++        block_size_m = _PREFILL_BSM
  
 -    sorted_token_ids, expert_ids, num_tokens_post_padded = moe_align_block_size(
 -        topk_ids,
@@ -79,3 +131,16 @@
  
      assert activation is not None
      moe_output = _fused_marlin_moe(
+@@ -859,6 +885,12 @@
+         topk_ids: torch.Tensor,
+         expert_map: torch.Tensor | None,
+     ) -> None:
++        fn, PREFILL_SUM[0] = PREFILL_SUM[0], None
++        if fn is not None and expert_map is None and input.dim() == 3:
++            fn(input, output)  # sm86 patch: routed sum + gated shared expert in one kernel (pov overlay, model.py)
++            return
++        if _moefast is not None and _moefast.sumadd_stash(input, output, expert_map):
++            return  # [moefast] summed together with the shared-expert add (moe_runner.py)
+         if expert_map is not None:
+             ops.moe_sum(input, output, topk_ids, expert_map)
+         else:

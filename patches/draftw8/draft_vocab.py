@@ -30,6 +30,9 @@ class _State:
     __slots__ = ("q", "s", "ids", "tp", "rank", "chunk")
 
 
+_HOSTTK = os.environ.get("QWEN4_DRAFT_HOSTTK", "0") == "1"  # [hostam]/[hosttk] fused argmax / top-k + exchange (hostll)
+
+
 def state(model: torch.nn.Module, vocab: int, what: str):
     """Built once, eagerly, on every TP rank (it all-gathers the selected rows, so all ranks call it in the same
     step: they run the same program)."""
@@ -131,8 +134,19 @@ def logits(model: torch.nn.Module, hidden_states: torch.Tensor, vocab: int, what
 
 
 def argmax_ids(model, hidden_states, vocab, what):
-    small = logits(model, hidden_states, vocab, what)
-    return None if small is None else model.__dict__["_dv"].ids[small.argmax(dim=-1)]
+    st, loc = _local(model, hidden_states, vocab, what)
+    if loc is None:
+        return None
+    if st.tp > 1:  # [hostam] argmax of both slices in one launch: 16 bytes per row cross PCIe instead of the slice
+        from vllm.distributed.parallel_state import get_tp_group
+
+        har = getattr(get_tp_group().device_communicator, "host_ar", None)
+        if (har is not None and hasattr(har, "argmax_ids") and loc.is_contiguous() and loc.shape[0] <= 64
+                and loc.shape[1] % 8 == 0 and _HOSTTK):
+            return har.argmax_ids(loc, st.ids)
+        from vllm.distributed import tensor_model_parallel_all_gather
+        loc = tensor_model_parallel_all_gather(loc, dim=-1)
+    return st.ids[loc.argmax(dim=-1)]
 
 
 def topk_ids(model, hidden_states, vocab, what, k, topk_fn):
@@ -141,6 +155,13 @@ def topk_ids(model, hidden_states, vocab, what, k, topk_fn):
     st, loc = _local(model, hidden_states, vocab, what)
     if loc is None:
         return None
+    if st.tp > 1:  # [hosttk] both slices' top-k in three small launches: 144 bytes per row cross PCIe
+        from vllm.distributed.parallel_state import get_tp_group
+
+        har = getattr(get_tp_group().device_communicator, "host_ar", None)
+        if (har is not None and hasattr(har, "topk_ids") and k <= 16 and loc.is_contiguous() and loc.shape[0] <= 64
+                and loc.shape[1] % 8 == 0 and 1024 <= loc.shape[1] <= 65536 and _HOSTTK):
+            return har.topk_ids(loc, st.ids, k)
     values, idx = topk_fn(loc, k)
     idx = idx.to(torch.int64) + st.rank * st.chunk
     if st.tp > 1:

@@ -9,8 +9,12 @@ the server log and a `summary.md`. Tables across folders: `python3 scripts/table
 
 | folder | what |
 |---|---|
-| `final5_general`, `final5_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 5 (`final5_table.md`: vs round 4); `det6_gen`, `det6_agt`: their `DET=1` bitwise checks |
+| `final6_general`, `final6_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 6; `r6_day_general`, `r6_day_agent`: the round-5 build on the same evening (`notes/speed-round6.md`) |
+| `r6_checks/` | round 6: `launch/long1m.sh` needles and NLL, four parallel growing chats (`r6_soak*`), cache capacity, mixed load, resume, preemption and long-prompt logprob checks |
+| `agt_r6m*`, `gen_r6m*` | round-6 combined builds: `m1` (decode transfers, drafter, fused sum), `m3` (everything), `m3det` (`DET=1`) |
+| `final5_general`, `final5_agent` | round 5: full suites of `launch/general.sh` and `launch/agent.sh` after round 5 (`final5_table.md`: vs round 4); `det6_gen`, `det6_agt`: their `DET=1` bitwise checks |
 | `gen_mtp1207_*` | Qwen's 2026-12-07 MTP weight update, general profile ABBA (`old`/`old2` vs `new`/`new2`) plus `k3` (MTP=3, new weights); see REPORT.md section 1 |
+| `gen_r6_*`, `agt_r6_*` | round-6 env checks: draft vocab 64K/48K, det_align off, baselines (`notes/round6-candidates.md`) |
 | `ctx1m_general_pov` | `launch/long1m.sh`: 1M-token needle, agent stream at 1M |
 | `mtp1_bf16kv_ram` | the stock baseline (no overlays, MTP=1) |
 

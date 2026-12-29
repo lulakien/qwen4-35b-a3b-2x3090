@@ -316,6 +316,13 @@ class Qwen4ExpMultiTokenPredictor(nn.Module):
         for attention in self._iter_qsa_attentions():
             attention.indexer.skip_topk = skip
 
+    prefill_rows = None
+
+    def set_prefill_rows(self, rows: torch.Tensor) -> None:
+        """[mtp-rows] vLLM's MTP speculator binds its [max_num_reqs] last-token rows here: the only rows of a
+        draft prefill's outputs it reads (padded with row 0)."""
+        self.prefill_rows = rows
+
     def compact_topk_indices(self, row_indices: torch.Tensor) -> None:
         """Keep each request's target-aligned step-0 top-k row and its position."""
         num_rows = row_indices.numel()
@@ -393,6 +400,9 @@ class Qwen4ExpMultiTokenPredictor(nn.Module):
             # The FC output is already complete and needs only a slice.
             prev_block_output = sp_shard(prev_block_output)
         layer = self.layers[current_step_idx]
+        rows = _mtp_prefill_rows(self, layer, num_tokens, spec_step_idx)  # [mtp-rows]
+        if rows is not None:
+            return _mtp_forward_rows(self, layer, hidden_states, prev_block_output, positions, rows)
         hidden_states, block_output, injection = layer(
             hidden_states=hidden_states,
             prev_block_output=prev_block_output,
@@ -603,3 +613,68 @@ def _draft_vocab(model: nn.Module, hidden_states: torch.Tensor, fn: str):
     import draft_vocab as _dv
 
     return getattr(_dv, fn)(model, hidden_states, model.logits_processor.org_vocab_size, "MTP")
+
+
+# [mtp-rows] sm86 patch (opt-in, QWEN4_MTP_PREFILL_ROWS=1): the speculator reads only each request's last-token row
+# of a draft prefill, but the MTP layer computed all rows. For big eager prefills every row still goes through the
+# embedding/fc, the attention HC mix, the QKV projection, the indexer and the K/V write (later drafts read those),
+# and only the last-token rows go on through the sparse attention, o_proj, MLP mix, MoE and final mixer. Drafts only:
+# same math per kept row, at decode-size kernels.
+_MTP_ROWS = os.environ.get("QWEN4_MTP_PREFILL_ROWS", "0") == "1"
+_MTP_ROWS_MIN = 512
+
+
+def _mtp_prefill_rows(model: nn.Module, layer: nn.Module, num_tokens: int, spec_step_idx: int):
+    rows = model.prefill_rows
+    if (
+        not _MTP_ROWS or rows is None or spec_step_idx != 0 or num_tokens < _MTP_ROWS_MIN
+        or not getattr(layer, "_pov", False) or model.use_hc_sequence_parallel
+        or getattr(layer, "self_attn", None) is None or layer.self_attn.indexer is None
+        or torch.cuda.is_current_stream_capturing() or not is_forward_context_available()
+    ):
+        return None
+    md = get_forward_context().attn_metadata
+    if isinstance(md, list):
+        md = md[0]
+    if not isinstance(md, dict):
+        return None  # memory-profiling run: keep the full path's peak
+    from vllm.models.qwen4_exp.nvidia.ops import qsa as ops
+
+    return rows.to(torch.int64) if hasattr(ops, "_ROW_SUBSET") else None
+
+
+def _mtp_forward_rows(model, layer, hidden_states, block_output, positions, rows):
+    from vllm.distributed import tensor_model_parallel_all_reduce as all_reduce
+    from vllm.models.qwen4_exp.nvidia.ops import qsa as ops
+
+    n = hidden_states.shape[0]
+    hidden_states, x, injection = layer.attn_hyper_connection.combine_and_mix(hidden_states, block_output, None)
+    qsa = layer.self_attn  # Qwen4ExpQSAAttention.forward up to _run_qsa
+    qkv, _ = qsa.qkv_proj(x)
+    if qsa.fuse_indexer_projection:
+        qkv, projected_qk = qkv.split([2 * qsa.q_size + 2 * qsa.kv_size, qsa.index_qk_size], dim=-1)
+    else:
+        projected_qk, _ = qsa.indexer.index_qk_proj(x)
+    query = key = value = gate = None
+    if not qsa.use_fused_qsa_prepare:
+        q, k, v, gate = qsa._project_qkv_gate(qkv, positions)
+        query = q.view(n, qsa.num_heads, qsa.head_dim)
+        key = k.view(n, qsa.num_kv_heads, qsa.head_dim)
+        value = v.view(n, qsa.num_kv_heads, qsa.head_dim)
+    attn = qkv.new_empty(n, qsa.num_heads, qsa.head_dim)
+    ops._ROW_SUBSET = (n, rows)
+    try:
+        qsa._run_qsa(projected_qk, positions, query, key, value, attn, gate, qkv)
+    finally:
+        ops._ROW_SUBSET = None
+    out = all_reduce(qsa.o_proj(attn.view(n, -1)[rows])[0])
+    hs, x, injection = layer.mlp_hyper_connection.combine_and_mix(hidden_states[rows], out, injection[rows])
+    out = layer.mlp(x)
+    if layer._pov_moe_partial:
+        out = all_reduce(out)
+    multi, sample, _ = model.hyper_connection_mixer.combine_and_mix(hs, out, injection)
+    # full-length outputs with only `rows` written: the speculator indexes them with last_token_indices
+    sample_full, multi_full = sample.new_empty(n, sample.shape[1]), multi.new_empty(n, multi.shape[1])
+    sample_full[rows] = sample
+    multi_full[rows] = multi
+    return sample_full, multi_full

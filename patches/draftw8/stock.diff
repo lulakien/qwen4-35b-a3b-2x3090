@@ -1,16 +1,109 @@
---- ../../ref/vllm-image/models/qwen4_exp/nvidia/mtp.py	2026-12-03 15:37:01.000000000 +0300
-+++ mtp.py	2026-12-04 12:41:30.543335687 +0300
-@@ -498,7 +498,8 @@
+--- a/vllm/models/qwen4_exp/nvidia/mtp.py
++++ b/vllm/models/qwen4_exp/nvidia/mtp.py
+@@ -16,6 +16,8 @@
+ from collections.abc import Iterable
+ 
+ import regex as re
++import os
++
+ import torch
+ from torch import nn
+ from transformers import Qwen4ExpTextConfig
+@@ -25,7 +27,7 @@
+ from vllm.forward_context import get_forward_context, is_forward_context_available
+ from vllm.kernels.triton.fused_pre_fc_norms import fused_pre_fc_norms_split
+ from vllm.model_executor.layers.layernorm import GemmaRMSNorm
+-from vllm.model_executor.layers.linear import ColumnParallelLinear
++from vllm.model_executor.layers.linear import ColumnParallelLinear, ReplicatedLinear
+ from vllm.model_executor.layers.logits_processor import LogitsProcessor
+ from vllm.model_executor.layers.vocab_parallel_embedding import (
+     ParallelLMHead,
+@@ -232,19 +234,27 @@
+             # embedding, fc_hidden (shared across HC branches) projects the
+             # backbone hidden; the embedding is added as a residual to every
+             # branch (see mtp_residual_linear_shared.md).
+-            self.fc_embedding = ColumnParallelLinear(
++            # [mtpfc-repl] QWEN4_MTP_FC_REPL=1: replicate the two 2048x2048 projections (8 MB/GPU int8)
++            # instead of column-sharding them, which drops an all-gather per MTP pass (decode) and the
++            # two large NCCL all-gathers per prefill chunk. Same per-output-row math.
++            _fc_cls, _fc_kw = (
++                (ReplicatedLinear, {})
++                if os.environ.get("QWEN4_MTP_FC_REPL", "0") == "1"
++                else (ColumnParallelLinear, {"gather_output": True})
++            )
++            self.fc_embedding = _fc_cls(
+                 self.hidden_size,
+                 self.hidden_size,
+-                gather_output=True,
++                **_fc_kw,
+                 bias=False,
+                 return_bias=False,
+                 quant_config=draft_vllm_config.quant_config,
+                 prefix=f"{prefix}.fc_embedding",
+             )
+-            self.fc_hidden = ColumnParallelLinear(
++            self.fc_hidden = _fc_cls(
+                 self.hidden_size,
+                 self.hidden_size,
+-                gather_output=True,
++                **_fc_kw,
+                 bias=False,
+                 return_bias=False,
+                 quant_config=draft_vllm_config.quant_config,
+@@ -306,6 +316,13 @@
+         for attention in self._iter_qsa_attentions():
+             attention.indexer.skip_topk = skip
+ 
++    prefill_rows = None
++
++    def set_prefill_rows(self, rows: torch.Tensor) -> None:
++        """[mtp-rows] vLLM's MTP speculator binds its [max_num_reqs] last-token rows here: the only rows of a
++        draft prefill's outputs it reads (padded with row 0)."""
++        self.prefill_rows = rows
++
+     def compact_topk_indices(self, row_indices: torch.Tensor) -> None:
+         """Keep each request's target-aligned step-0 top-k row and its position."""
+         num_rows = row_indices.numel()
+@@ -383,6 +400,9 @@
+             # The FC output is already complete and needs only a slice.
+             prev_block_output = sp_shard(prev_block_output)
+         layer = self.layers[current_step_idx]
++        rows = _mtp_prefill_rows(self, layer, num_tokens, spec_step_idx)  # [mtp-rows]
++        if rows is not None:
++            return _mtp_forward_rows(self, layer, hidden_states, prev_block_output, positions, rows)
+         hidden_states, block_output, injection = layer(
+             hidden_states=hidden_states,
+             prev_block_output=prev_block_output,
+@@ -498,7 +518,27 @@
      def compute_logits(
          self, hidden_states: torch.Tensor, spec_step_idx: int = 0
      ) -> torch.Tensor | None:
 -        return self.logits_processor(self.lm_head, hidden_states)
++        small = _draft_vocab(self, hidden_states, "logits")  # [draft-vocab] opt-in, see below
++        if small is not None:
++            full = small.new_full((small.shape[0], self.logits_processor.org_vocab_size), float("-inf"))
++            full[:, self.__dict__["_dv"].ids] = small
++            return full
 +        head = _draft_w8_head(self, hidden_states)
 +        return self.logits_processor(head if head is not None else self.lm_head, hidden_states)
++
++    # sm86 patch: vocab-parallel draft argmax (speculative_config use_local_argmax_reduction). Each rank
++    # takes the argmax of its own vocab shard and only (value, index) pairs are gathered, instead of the
++    # full draft logits. Same token as argmax over the gathered logits (ties resolve to the lower index).
++    def get_top_tokens(
++        self, hidden_states: torch.Tensor, spec_step_idx: int = 0
++    ) -> torch.Tensor:
++        top = _draft_vocab(self, hidden_states, "argmax_ids")  # [draft-vocab]
++        if top is not None:
++            return top
++        head = _draft_w8_head(self, hidden_states)
++        return self.logits_processor.get_top_tokens(
++            head if head is not None else self.lm_head, hidden_states
++        )
  
      def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
          def remap_weight_names():
-@@ -518,3 +519,45 @@
+@@ -518,3 +558,123 @@
  
  
  __all__ = ["Qwen4ExpMTP", "Qwen4ExpMultiTokenPredictor"]
@@ -36,8 +129,8 @@
 +
 +
 +def _draft_w8_head(model: nn.Module, hidden_states: torch.Tensor):
-+    if not _DRAFT_W8:
-+        return None
++    if not _DRAFT_W8 or __import__("os").environ.get("QWEN4_DRAFT_VOCAB"):
++        return None  # [draft-vocab] replaces the full int8 copy (large-M fallback uses the bf16 head)
 +    head = model.__dict__.get("_w8_head")
 +    if head is None:
 +        if torch.cuda.is_current_stream_capturing():
@@ -56,12 +149,98 @@
 +        __import__("logging").getLogger(__name__).warning("MTP draft lm_head: int8 W8A16 copy %s (%.0f MB)", tuple(q.shape), q.numel() / 1e6)
 +    return head
 +
---- ../../ref/vllm-image/model_executor/models/qwen3_dflash2.py	2026-12-03 15:37:01.000000000 +0300
-+++ qwen3_dflash2.py	2026-12-04 12:55:01.869630141 +0300
-@@ -567,9 +567,54 @@
++
++
++
++# [draft-vocab] sm86 patch (opt-in): trimmed replicated int8 draft head, see /draftw8/draft_vocab.py.
++def _draft_vocab(model: nn.Module, hidden_states: torch.Tensor, fn: str):
++    if not os.environ.get("QWEN4_DRAFT_VOCAB"):
++        return None
++    import sys
++
++    sys.path.insert(0, os.environ.get("QWEN4_DRAFT_HEAD_W8_DIR", "/draftw8"))
++    import draft_vocab as _dv
++
++    return getattr(_dv, fn)(model, hidden_states, model.logits_processor.org_vocab_size, "MTP")
++
++
++# [mtp-rows] sm86 patch (opt-in, QWEN4_MTP_PREFILL_ROWS=1): the speculator reads only each request's last-token row
++# of a draft prefill, but the MTP layer computed all rows. For big eager prefills every row still goes through the
++# embedding/fc, the attention HC mix, the QKV projection, the indexer and the K/V write (later drafts read those),
++# and only the last-token rows go on through the sparse attention, o_proj, MLP mix, MoE and final mixer. Drafts only:
++# same math per kept row, at decode-size kernels.
++_MTP_ROWS = os.environ.get("QWEN4_MTP_PREFILL_ROWS", "0") == "1"
++_MTP_ROWS_MIN = 512
++
++
++def _mtp_prefill_rows(model: nn.Module, layer: nn.Module, num_tokens: int, spec_step_idx: int):
++    rows = model.prefill_rows
++    if (
++        not _MTP_ROWS or rows is None or spec_step_idx != 0 or num_tokens < _MTP_ROWS_MIN
++        or not getattr(layer, "_pov", False) or model.use_hc_sequence_parallel
++        or getattr(layer, "self_attn", None) is None or layer.self_attn.indexer is None
++        or torch.cuda.is_current_stream_capturing() or not is_forward_context_available()
++    ):
++        return None
++    md = get_forward_context().attn_metadata
++    if isinstance(md, list):
++        md = md[0]
++    if not isinstance(md, dict):
++        return None  # memory-profiling run: keep the full path's peak
++    from vllm.models.qwen4_exp.nvidia.ops import qsa as ops
++
++    return rows.to(torch.int64) if hasattr(ops, "_ROW_SUBSET") else None
++
++
++def _mtp_forward_rows(model, layer, hidden_states, block_output, positions, rows):
++    from vllm.distributed import tensor_model_parallel_all_reduce as all_reduce
++    from vllm.models.qwen4_exp.nvidia.ops import qsa as ops
++
++    n = hidden_states.shape[0]
++    hidden_states, x, injection = layer.attn_hyper_connection.combine_and_mix(hidden_states, block_output, None)
++    qsa = layer.self_attn  # Qwen4ExpQSAAttention.forward up to _run_qsa
++    qkv, _ = qsa.qkv_proj(x)
++    if qsa.fuse_indexer_projection:
++        qkv, projected_qk = qkv.split([2 * qsa.q_size + 2 * qsa.kv_size, qsa.index_qk_size], dim=-1)
++    else:
++        projected_qk, _ = qsa.indexer.index_qk_proj(x)
++    query = key = value = gate = None
++    if not qsa.use_fused_qsa_prepare:
++        q, k, v, gate = qsa._project_qkv_gate(qkv, positions)
++        query = q.view(n, qsa.num_heads, qsa.head_dim)
++        key = k.view(n, qsa.num_kv_heads, qsa.head_dim)
++        value = v.view(n, qsa.num_kv_heads, qsa.head_dim)
++    attn = qkv.new_empty(n, qsa.num_heads, qsa.head_dim)
++    ops._ROW_SUBSET = (n, rows)
++    try:
++        qsa._run_qsa(projected_qk, positions, query, key, value, attn, gate, qkv)
++    finally:
++        ops._ROW_SUBSET = None
++    out = all_reduce(qsa.o_proj(attn.view(n, -1)[rows])[0])
++    hs, x, injection = layer.mlp_hyper_connection.combine_and_mix(hidden_states[rows], out, injection[rows])
++    out = layer.mlp(x)
++    if layer._pov_moe_partial:
++        out = all_reduce(out)
++    multi, sample, _ = model.hyper_connection_mixer.combine_and_mix(hs, out, injection)
++    # full-length outputs with only `rows` written: the speculator indexes them with last_token_indices
++    sample_full, multi_full = sample.new_empty(n, sample.shape[1]), multi.new_empty(n, multi.shape[1])
++    sample_full[rows] = sample
++    multi_full[rows] = multi
++    return sample_full, multi_full
+--- a/vllm/model_executor/models/qwen3_dflash2.py
++++ b/vllm/model_executor/models/qwen3_dflash2.py
+@@ -564,12 +564,123 @@
+             soft_cap=softcap if softcap > 0 else None,
+         )
+ 
++        _draft_w8_body(self)  # [draftw8-body] opt-in, see below
++
      def compute_candidates(
          self, hidden_states: torch.Tensor
      ) -> tuple[torch.Tensor, torch.Tensor]:
++        dv = _draft_vocab_topk(self, hidden_states)  # [draft-vocab] opt-in, see below
++        if dv is not None:
++            return dv
 +        head = _draft_w8_head(self)
          return self.candidate_logits_processor.get_top_k_tokens(
 -            self.lm_head, hidden_states, self.model.candidate_selector.top_k
@@ -93,8 +272,8 @@
 +
 +
 +def _draft_w8_head(model: torch.nn.Module):
-+    if not _DRAFT_W8:
-+        return None
++    if not _DRAFT_W8 or __import__("os").environ.get("QWEN4_DRAFT_VOCAB"):
++        return None  # [draft-vocab] replaces the full int8 copy (large-M fallback uses the bf16 head)
 +    head = model.__dict__.get("_w8_head")
 +    if head is None:
 +        if torch.cuda.is_current_stream_capturing():
@@ -114,3 +293,64 @@
 +            "DFlash2 draft lm_head: int8 W8A16 copy %s (%.0f MB)", tuple(q.shape), q.numel() / 1e6
 +        )
 +    return head
++
++
++# [draftw8-body] sm86 patch (opt-in, QWEN4_DRAFT_BODY_W8=1, needs skinny86 + w8dense loaded): the drafter's own
++# dense projections (decoder layers, fc, selector) use the int8 per-channel W8A16 method of the target's
++# w8dense (skinny plans at M <= 16). Like the draft lm_head: only the proposals change; verification by the
++# target keeps outputs exact. Set at init, so vLLM's post-load processing quantizes them once.
++def _draft_w8_body(model: torch.nn.Module) -> None:
++    if __import__("os").environ.get("QWEN4_DRAFT_BODY_W8", "0") != "1":
++        return
++    import logging
++
++    log = logging.getLogger(__name__)
++    try:
++        from vllm.model_executor.layers.linear import LinearBase, UnquantizedLinearMethod
++        from vllm.models.qwen4_exp.nvidia import low_latency_gemm as llg
++    except Exception as e:  # noqa: BLE001
++        log.warning("DFlash2 draft body W8: unavailable (%s)", e)
++        return
++    if getattr(llg, "_W8", None) is None:
++        log.warning("DFlash2 draft body W8: w8dense not active (QWEN4_W8 unset), skipped")
++        return
++    n = 0
++    for name, child in model.named_modules():
++        w = getattr(child, "weight", None)
++        if (
++            isinstance(child, LinearBase)
++            and not name.endswith("qkv_proj")  # read raw by the fused context-K/V GEMM (qwen3_dflash)
++            and type(child.quant_method) is UnquantizedLinearMethod
++            and w is not None
++            and w.dim() == 2
++            and w.dtype == torch.bfloat16
++        ):
++            child.quant_method = llg.Qwen4ExpW8LinearMethod()
++            n += 1
++    log.warning("DFlash2 draft body W8: int8 W8A16 on %d linear modules", n)
++
++
++
++# [draft-vocab] sm86 patch (opt-in, QWEN4_DRAFT_VOCAB): candidates are the top-k of a trimmed vocabulary scored by a
++# replicated int8 head (/draftw8/draft_vocab.py); no vocab-parallel top-k gather. Value post-processing (scale,
++# soft cap) is the same as LogitsProcessor.get_top_k_tokens. Only proposals change; the target verifies every token.
++def _draft_vocab_topk(model: torch.nn.Module, hidden_states: torch.Tensor):
++    if not __import__("os").environ.get("QWEN4_DRAFT_VOCAB"):
++        return None
++    import sys
++
++    sys.path.insert(0, __import__("os").environ.get("QWEN4_DRAFT_HEAD_W8_DIR", "/draftw8"))
++    import draft_vocab as _dv
++    from vllm.model_executor.layers.logits_processor import _topk
++
++    lp = model.candidate_logits_processor
++    res = _dv.topk_ids(model, hidden_states, lp.org_vocab_size, "DFlash2", model.model.candidate_selector.top_k, _topk)
++    if res is None:
++        return None
++    ids, values = res
++    values = values.float()
++    if lp.scale != 1.0:
++        values = values * lp.scale
++    if lp.soft_cap is not None:
++        values = torch.tanh(values / lp.soft_cap) * lp.soft_cap
++    return ids, values

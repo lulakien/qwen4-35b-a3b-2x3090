@@ -1,0 +1,7 @@
+# round 6: 48K draft vocabulary, repeat on general (ABBA with gen_r6_*) and first test on agent
+agt_r6_vk48 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB_K=49152
+agt_r6_base SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+agt_r6_base2 SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast
+agt_r6_vk48b SPEC=dflash2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB_K=49152
+gen_r6_vk48b MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast EXTRA_ENV=-e,QWEN4_DRAFT_VOCAB_K=49152
+gen_r6_base3 MTP=2 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast

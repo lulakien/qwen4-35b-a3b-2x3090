@@ -1,6 +1,14 @@
---- ../../ref/vllm-image/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py	2026-12-03 15:37:01.000000000 +0300
-+++ qwen_gdn_linear_attn.py	2026-12-05 02:26:43.978158912 +0300
-@@ -159,9 +159,87 @@
+--- a/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
++++ b/vllm/model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py
+@@ -43,6 +43,7 @@
+ from vllm.model_executor.layers.mamba.checkpoint import (
+     MambaPrefillCheckpointExporter,
+ )
++from vllm.model_executor.layers.mamba.gdn import gdn_lazy  # [gdnlazy]
+ from vllm.model_executor.layers.mamba.gdn.base import GatedDeltaNetAttention
+ from vllm.model_executor.layers.mamba.mamba_mixer2 import mamba_v2_sharded_weight_loader
+ from vllm.model_executor.layers.mamba.mamba_utils import (
+@@ -159,9 +160,87 @@
  def fused_mtp_decode_impl() -> Callable[..., torch.Tensor]:
      if current_platform.is_rocm():
          return fused_gdn_decode_post_conv_mtp_triton
@@ -88,15 +96,42 @@
  def xpu_gdn_kernel_available() -> bool:
      """Whether vllm-xpu-kernels was built with the fused SYCL GDN op."""
      return hasattr(torch.ops._xpu_C, "gdn_attention")
-@@ -709,6 +787,7 @@
+@@ -709,6 +788,8 @@
  
  @PluggableLayer.register("qwen_gated_delta_net_attention")
  class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
++    _qkvzba = None  # [ba-fuse] (weights, scales) once _fuse_qkvzba ran at load time
 +    _pov_pre = None  # [pov-pre] set by pov's tail, consumed by forward_cuda
      def get_state_shape(
          self,
      ) -> tuple[tuple[int, ...], ...]:
-@@ -1468,7 +1547,11 @@
+@@ -810,6 +891,8 @@
+             quant_config=self.quant_config,
+             prefix=f"{prefix}.in_proj_ba",
+         )
++        if os.environ.get("QWEN4_GDN_BA_FUSE", "0") == "1":
++            self.in_proj_ba._w8_loaded = self._fuse_qkvzba  # [ba-fuse] called by Qwen4ExpW8LinearMethod
+         self.disable_tp_for_ba_proj = self.maybe_disable_tp(self.quant_config)
+         # Opt-in, for callers outside torch.compile (compiled callers would need a
+         # custom op or Dynamo stream tracing; not validated). Plain cuBLAS ba GEMM only:
+@@ -940,6 +1023,16 @@
+         )
+         if self.speculative_config is not None:
+             logger.info_once("GDN spec decode kernel: %s", self.gdn_decode_kernel)
++        # [gdnlazy] log per-token updates instead of storing the state after every draft token
++        self._lz_log = None
++        if gdn_lazy.ENABLED:
++            reason = gdn_lazy.unsupported_reason(self, vllm_config)
++            if reason is None:
++                gdn_lazy.attach(self, vllm_config)
++                logger.info_once("GDN one-launch decode: QWEN4_GDN_LAZY=%s, ring of %d tokens", gdn_lazy.MODE, gdn_lazy.CAP)
++            else:
++                assert gdn_lazy.KERNEL_STATE is None, reason
++                logger.warning_once("GDN one-launch decode: off, %s", reason)
+         # Cached-decode kernel (reuses the engine-level mamba_* flags). When
+         # enabled, the paged GDN page grows to 5 tensors and the non-spec decode
+         # branch decodes through fused_recurrent_gated_delta_rule_replayssm.
+@@ -1468,7 +1561,15 @@
          # Part 1: Input Projection
          # ============================================================
          qkvz_in = hidden_states if qkvz_input is None else qkvz_input
@@ -105,14 +140,35 @@
 +        if pre is not None and qkvz_input is None and pre[0].shape[0] == num_tokens:
 +            self._pov_pre = None
 +            mixed_qkvz, ba = pre
++        elif num_tokens <= 16 and qkvz_input is None and (fused := self._qkvzba) is not None:
++            n_qkvz = self.in_proj_qkvz.weight.shape[0]
++            proj = torch.ops.vllm.qwen4_w8_gemm(hidden_states, *fused)
++            mixed_qkvz, ba = proj[:, :n_qkvz], proj[:, n_qkvz:]
 +        elif self._ba_stream is None:
              mixed_qkvz, _ = self.in_proj_qkvz(qkvz_in)
              ba, _ = self.in_proj_ba(hidden_states)
          else:
-@@ -1575,6 +1658,174 @@
+@@ -1575,6 +1676,191 @@
          # ============================================================
          return self._output_projection(core_attn_out, z)
  
++    def _fuse_qkvzba(self) -> None:
++        """[ba-fuse] int8 weights and scales of in_proj_qkvz and in_proj_ba as one row-stacked matrix, for one
++        decode GEMV launch instead of two on two streams (QWEN4_GDN_BA_FUSE=1; same per-row math). Both layers'
++        parameters become views of it, so nothing is stored twice. Called when in_proj_ba's int8 weight is ready."""
++        p, r = self.in_proj_qkvz, self.in_proj_ba
++        if (
++            hasattr(p, "w8_scale") and hasattr(r, "w8_scale")
++            and p.bias is None and r.bias is None
++            and p.weight.shape[1] == r.weight.shape[1]
++        ):
++            n = p.weight.shape[0]
++            q = torch.cat([p.weight.data, r.weight.data])
++            s = torch.cat([p.w8_scale.data, r.w8_scale.data])
++            p.weight.data, r.weight.data = q[:n], q[n:]
++            p.w8_scale.data, r.w8_scale.data = s[:n], s[n:]
++            self._qkvzba = (q, s)
++
 +    def pov_split_metadata(self, mixed_qkvz: torch.Tensor) -> GDNAttentionMetadata | None:
 +        """[pov-split] This step's metadata when its prefill can run per token part, else None: exactly
 +        one prefill sequence and nothing else in the batch, no padding rows, the Triton/FLA prefill with
@@ -284,3 +340,425 @@
      def forward_xpu(
          self,
          hidden_states: torch.Tensor,
+@@ -2055,6 +2341,8 @@
+ 
+         # 1.1: Process the multi-query part
+         if spec_sequence_masks is not None:
++            # [gdnlazy] only batches with prefill rows may get here: the runner materialized the states for those
++            assert gdn_lazy.STATE is None or attn_metadata.num_prefills > 0
+             # spec_state_indices_tensor is always set when spec_sequence_masks is set
+             assert spec_state_indices_tensor is not None
+             mixed_qkv_spec = causal_conv1d_update(
+@@ -2773,6 +3061,15 @@
+             if is_conv_state_dim_first()
+             else self.kv_cache[0].transpose(-1, -2)
+         )
++        if self._lz_log is not None:
++            gdn_lazy.decode(
++                layer=self, mixed_qkv=mixed_qkv[:num_actual_tokens], a=a[:num_actual_tokens],
++                b=b[:num_actual_tokens], state_indices=state_indices[:num_requests],
++                cu_seqlens=cu_seqlens[: num_requests + 1], num_accepted_tokens=num_accepted_tokens[:num_requests],
++                conv_state=self.kv_cache[0], state=self.kv_cache[1], output_gate=output_gate[:num_actual_tokens],
++                out=core_attn_out[:num_actual_tokens],
++            )
++            return
+         conv_weights = self.conv1d.weight.view(
+             self.conv1d.weight.size(0), self.conv1d.weight.size(2)
+         )
+--- a/vllm/v1/worker/mamba_utils.py
++++ b/vllm/v1/worker/mamba_utils.py
+@@ -30,6 +30,9 @@
+     mamba_state_copy_boundary,
+ )
+ 
++from vllm.model_executor.layers.mamba.gdn import gdn_lazy  # [gdnlazy]
++from vllm.model_executor.layers.mamba.gdn.gdn_lazy import replay_log  # [gdnlazy]
++
+ logger = init_logger(__name__)
+ 
+ # 16 saturates HBM on H100/GB200 across the reqs=8..128 range in
+@@ -206,6 +209,16 @@
+     COPY_BLOCK_SIZE: tl.constexpr,
+     CONV_STATE_DIM_FIRST: tl.constexpr,
+     TEMPORAL_TILES: tl.constexpr,
++    # [gdnlazy] base state in bt[src_col] + `log_count` log rows from `log_start` (log_count < 0: stock layout)
++    log_addrs_ptr,
++    log_count,
++    log_start,
++    LAZY: tl.constexpr,
++    LZ_H: tl.constexpr,
++    LZ_HV: tl.constexpr,
++    LZ_K: tl.constexpr,
++    LZ_V: tl.constexpr,
++    LZ_CAP: tl.constexpr,
+ ):
+     """Copy one (layer, state-type) mamba state block between block columns.
+ 
+@@ -342,6 +355,25 @@
+             )
+         return
+ 
++    if LAZY:  # [gdnlazy] rebuild the state instead of copying a stored one; works in place (src == dst)
++        log_addr = tl.load(log_addrs_ptr + state_idx)
++        if (log_addr != 0) & (log_count >= 0):
++            base_id = tl.load(block_table_base + src_col).to(tl.int64)
++            p_base = (state_base_addr + base_id * state_block_stride).to(tl.pointer_type(tl.float32))
++            p_dst = dst_addr.to(tl.pointer_type(tl.float32))
++            p_log = log_addr.to(tl.pointer_type(tl.float32)) + bt_row_idx.to(tl.int64) * LZ_CAP * (
++                LZ_HV * LZ_V + LZ_H * LZ_K + LZ_HV)
++            o_k = tl.arange(0, LZ_K)
++            for i_hv in range(tile_idx, LZ_HV, TEMPORAL_TILES):
++                for v0 in range(0, LZ_V, 8):
++                    o_v = v0 + tl.arange(0, 8)
++                    p = i_hv * LZ_V * LZ_K + o_v[:, None] * LZ_K + o_k[None, :]
++                    b_h = tl.load(p_base + p)
++                    b_h = replay_log(b_h, p_log, log_start, log_count, i_hv, o_v, o_k,
++                                     LZ_H, LZ_HV, LZ_K, LZ_V, LZ_CAP)
++                    tl.store(p_dst + p, b_h)
++            return
++
+     # Temporal state: copy state[bt[src_col + token_bias]] -> state[bt[dst_col]]
+     # Body u64 range is partitioned across TEMPORAL_TILES CTAs to keep the
+     # SMs filled at small batch.
+@@ -415,6 +447,16 @@
+     # 3D grid (num_reqs, total_states, TEMPORAL_TILES). Default 1 preserves
+     # the existing 2D-grid contract.
+     TEMPORAL_TILES: tl.constexpr = 1,
++    # [gdnlazy] per-request-slot log counters [rep, start, rep snapshot] and per-state log base addresses
++    lz_ptr=None,
++    log_addrs_ptr=None,
++    lz_stride=0,
++    LAZY: tl.constexpr = False,
++    LZ_H: tl.constexpr = 1,
++    LZ_HV: tl.constexpr = 1,
++    LZ_K: tl.constexpr = 1,
++    LZ_V: tl.constexpr = 1,
++    LZ_CAP: tl.constexpr = 1,
+ ):
+     """Fused GPU kernel for postprocess_mamba that computes decisions AND performs
+     mamba state copies without any CPU-GPU synchronization.
+@@ -470,9 +512,20 @@
+     # (when TEMPORAL_TILES > 1) do not duplicate the store.
+     if src_block_idx == dest_block_idx and state_idx == 0 and tile_idx == 0:
+         tl.store(num_accepted_tokens_out_ptr + req_idx, 1)
++        if LAZY:  # the running slot gets the materialized state below; readers use the snapshot
++            tl.store(lz_ptr + req_idx, -1)
++
++    # [gdnlazy] log rows up to the boundary token (rep covers all accepted ones)
++    log_count = -1
++    log_start = 0
++    if LAZY:
++        lz_rep = tl.load(lz_ptr + 2 * lz_stride + req_idx)
++        log_start = tl.load(lz_ptr + lz_stride + req_idx)
++        if lz_rep >= 0:
++            log_count = lz_rep - num_accepted + accept_token_bias + 1
+ 
+     # Skip no-op self-copy.
+-    if src_block_idx == dest_block_idx and accept_token_bias == 0:
++    if src_block_idx == dest_block_idx and accept_token_bias == 0 and log_count < 0:
+         return
+ 
+     if SKIP_TEMPORAL_STATE_COPY:
+@@ -504,6 +557,15 @@
+         COPY_BLOCK_SIZE,
+         CONV_STATE_DIM_FIRST,
+         TEMPORAL_TILES,
++        log_addrs_ptr,
++        log_count,
++        log_start,
++        LAZY,
++        LZ_H,
++        LZ_HV,
++        LZ_K,
++        LZ_V,
++        LZ_CAP,
+     )
+ 
+ 
+@@ -520,6 +582,13 @@
+     BLOCK_SIZE: tl.constexpr,
+     MAMBA_BLOCK_SIZE: tl.constexpr,
+     HAS_IDX_MAPPING: tl.constexpr = True,
++    # [gdnlazy] counters (see gdn_lazy.py) and this step's batch-row control table
++    lz_ptr=None,
++    row_ctl_ptr=None,
++    lz_stride=0,
++    lz_force=0,
++    lz_eager=0,
++    LAZY: tl.constexpr = False,
+ ):
+     """Fused align preprocess: emit the pre-copy src column/offset AND advance
+     state_idx in a single launch (V2 align).
+@@ -557,6 +626,19 @@
+     tl.store(state_idx_ptr + req_indices, new_state_idx, mask=mask)
+     should_reset = (state_idx >= 0) & (state_idx != new_state_idx)
+     tl.store(num_accepted_tokens_ptr + req_indices, 1, mask=mask & should_reset)
++    if LAZY:
++        # The pre-copy materializes the state when the running column changes, or (lz_force) when this step's
++        # kernels read the stock layout; it reads the snapshot. The forward reads the batch-row table.
++        lz_rep = tl.load(lz_ptr + req_indices, mask=mask, other=-1)
++        lz_start = tl.load(lz_ptr + lz_stride + req_indices, mask=mask, other=0)
++        tl.store(lz_ptr + 2 * lz_stride + req_indices, lz_rep, mask=mask)
++        lz_rep = tl.where(should_reset | (lz_force != 0), -1, lz_rep)
++        tl.store(lz_ptr + req_indices, lz_rep, mask=mask)
++        tl.store(row_ctl_ptr + offsets, lz_rep, mask=mask)
++        tl.store(row_ctl_ptr + lz_stride + offsets, lz_start, mask=mask)
++        tl.store(row_ctl_ptr + 2 * lz_stride + offsets, req_indices.to(tl.int32), mask=mask)
++        eager = tl.zeros((BLOCK_SIZE,), dtype=tl.int32) + lz_eager
++        tl.store(row_ctl_ptr + 3 * lz_stride + offsets, eager, mask=mask)
+ 
+ 
+ @triton.jit(do_not_specialize=["num_reqs"])
+@@ -586,6 +668,17 @@
+     # TEMPORAL_TILES: see postprocess_mamba_fused_kernel. Default 1 preserves
+     # the 2D-grid contract; > 1 requires a 3D grid.
+     TEMPORAL_TILES: tl.constexpr = 1,
++    # [gdnlazy] per-request-slot log counters [rep, start, rep snapshot] and per-state log base addresses
++    lz_ptr=None,
++    log_addrs_ptr=None,
++    lz_stride=0,
++    LAZY: tl.constexpr = False,
++    LZ_H: tl.constexpr = 1,
++    LZ_HV: tl.constexpr = 1,
++    LZ_K: tl.constexpr = 1,
++    LZ_V: tl.constexpr = 1,
++    LZ_CAP: tl.constexpr = 1,
++    lz_force=0,
+ ):
+     """Pre-copy mamba state across block boundaries.
+ 
+@@ -617,10 +710,22 @@
+     # Fresh state, or still writing the same block: kernels locate the initial
+     # state in-block via num_accepted (preserved when no boundary is crossed),
+     # so there is nothing to copy.
+-    if src_col < 0 or src_col == dst_col:
++    log_count = -1
++    log_start = 0
++    if LAZY:
++        log_count = tl.load(lz_ptr + 2 * lz_stride + req_idx)
++        log_start = tl.load(lz_ptr + lz_stride + req_idx)
++    materialize = (lz_force != 0) & (log_count >= 0) & (src_col == dst_col)  # [gdnlazy]
++    if src_col < 0 or (src_col == dst_col and not materialize):
+         return
+ 
+     token_bias = tl.load(token_bias_ptr + req_idx)
++    if LAZY:
++        if materialize:
++            # same running column, stock readers ahead: put the state where they look, bt[col + num_accepted - 1]
++            if tl.load(state_conv_widths_ptr + state_idx) > 0:
++                return
++            dst_col = src_col + token_bias
+     if ZERO_TEMPORAL_TOKEN_BIAS:
+         conv_width = tl.load(state_conv_widths_ptr + state_idx)
+         token_bias = tl.where(conv_width > 0, token_bias, 0)
+@@ -644,6 +749,15 @@
+         COPY_BLOCK_SIZE,
+         CONV_STATE_DIM_FIRST,
+         TEMPORAL_TILES,
++        log_addrs_ptr,
++        log_count,
++        log_start,
++        LAZY,
++        LZ_H,
++        LZ_HV,
++        LZ_K,
++        LZ_V,
++        LZ_CAP,
+     )
+ 
+ 
+@@ -785,6 +899,17 @@
+     # Persistent all-layer ReplaySSM descriptors, populated with the cache
+     # addresses on first real forward. None without ReplaySSM trackers.
+     replayssm: ReplaySSMModelContext | None = None
++    # [gdnlazy] int64[num_states]: address of the layer's log buffer (0 for states the lazy commit does not own)
++    log_addrs: torch.Tensor | None = None
++
++    def _lazy_kwargs(self) -> dict[str, Any]:
++        lz = gdn_lazy.STATE
++        if lz is None:
++            return {}
++        return dict(
++            lz_ptr=lz.ctr, log_addrs_ptr=self.log_addrs, lz_stride=lz.max_reqs, LAZY=True,
++            LZ_H=lz.H, LZ_HV=lz.HV, LZ_K=lz.K, LZ_V=lz.V, LZ_CAP=gdn_lazy.CAP,
++        )
+ 
+     @classmethod
+     def create(
+@@ -935,6 +1060,7 @@
+         aligned_index_block_tables: list[torch.Tensor],
+     ) -> None:
+         idx = 0
++        self.log_addrs = torch.zeros_like(self.state_base_addrs)  # [gdnlazy]
+         assert len(block_tables) == self.num_groups, (
+             f"expected {self.num_groups} block tables, got {len(block_tables)}"
+         )
+@@ -974,6 +1100,10 @@
+                         state.data_ptr()
+                     )
+ 
++                    lz_log = getattr(attention, "_lz_log", None)  # [gdnlazy]
++                    if gdn_lazy.STATE is not None and copy_func is get_temporal_copy_spec and lz_log is not None:
++                        self.log_addrs[idx] = _reinterpret_u64_as_i64(lz_log.data_ptr())
++
+                     # Block stride (bytes between consecutive blocks)
+                     # state shape: [num_blocks, ...], stride(0) = elements per block
+                     if state.dim() > 1:
+@@ -1134,6 +1264,7 @@
+         src_col_gpu: torch.Tensor,
+         token_bias_gpu: torch.Tensor,
+         idx_mapping: torch.Tensor | None,
++        lz_force: bool = False,
+     ) -> None:
+         """Pre-copy each request's previous running block into its new window
+         block before the forward pass (align boundary migration).
+@@ -1172,6 +1303,8 @@
+             HAS_IDX_MAPPING=idx_mapping is not None,
+             ZERO_TEMPORAL_TOKEN_BIAS=self.replayssm is not None,
+             TEMPORAL_TILES=_TEMPORAL_TILES,
++            lz_force=int(lz_force),
++            **self._lazy_kwargs(),
+         )
+ 
+     def run_fused_postprocess_align(
+@@ -1228,4 +1361,5 @@
+             PRECOMPUTED_NEW_COMPUTED=True,
+             SKIP_TEMPORAL_STATE_COPY=self.replayssm is not None,
+             TEMPORAL_TILES=_TEMPORAL_TILES,
++            **self._lazy_kwargs(),
+         )
+--- a/vllm/v1/worker/gpu/model_states/mamba_hybrid.py
++++ b/vllm/v1/worker/gpu/model_states/mamba_hybrid.py
+@@ -9,6 +9,8 @@
+ 
+ from vllm.config import VllmConfig
+ from vllm.config.compilation import CUDAGraphMode
++from vllm.model_executor.layers.mamba.gdn import gdn_lazy  # [gdnlazy]
++from vllm.model_executor.layers.mamba.gdn.gdn_lazy import lazy_advance  # [gdnlazy]
+ from vllm.model_executor.layers.mamba.mamba_utils import MambaStateCopyFuncsByType
+ from vllm.triton_utils import tl, triton
+ from vllm.utils.torch_utils import async_tensor_h2d
+@@ -90,6 +92,10 @@
+             self.max_num_reqs, dtype=torch.int32, device=self.device
+         )
+         self._replayssm_query_start_loc: torch.Tensor | None = None
++        self._lz = gdn_lazy.STATE  # [gdnlazy] created by the GDN layers when the lazy commit applies
++        self._lz_lazy_step = False  # did the last forward log its updates instead of storing states?
++        if self._lz is not None:
++            assert self.max_num_reqs <= self._lz.max_reqs
+         # Pre-copy prefix-cache state (V2). The migration of each request's
+         # mamba state across block boundaries runs as a fused GPU kernel reusing
+         # the postprocess copy machinery, so the per-step src columns and the
+@@ -121,6 +127,8 @@
+         super().add_request(req_index, new_req_data)
+         # Must reset the speculative acceptance count in this idx which could be stale.
+         self.num_accepted_tokens_gpu[req_index].fill_(1)
++        if self._lz is not None:
++            self._lz.ctr[0, req_index].fill_(-1)
+         if self.prefix_caching:
+             # Seed the running state block from the resumed/prefilled position.
+             # The column is in mamba blocks. cache_config.block_size is the
+@@ -193,6 +201,27 @@
+         assert ctx is not None
+ 
+         replayssm = ctx.replayssm
++        # [gdnlazy] A batch of verify rows only runs the lazy GDN kernel. A one-token prompt tail in it stores every
++        # state (its state may be hashed for the prefix cache in place). Any other batch reads and writes the stock
++        # layout, so the pre-copy materializes pending states first.
++        lz_kwargs: dict[str, Any] = {}
++        lz_force = False
++        if self._lz is not None:
++            as_decode = input_batch.prefill_runs_as_decode_np
++            prefilling = input_batch.is_prefilling_np
++            if as_decode is not None:
++                prefilling = prefilling & ~as_decode
++            sched = input_batch.num_scheduled_tokens
++            verify_only = bool(
++                (~prefilling & (sched > 0) & (sched <= self.vllm_config.num_speculative_tokens + 1)).all()
++            )
++            lz_eager = not verify_only or bool(input_batch.is_prefilling_np.any())
++            lz_force = not verify_only
++            self._lz_lazy_step = not lz_eager
++            lz_kwargs = dict(
++                lz_ptr=self._lz.ctr, row_ctl_ptr=self._lz.row_ctl, lz_stride=self._lz.max_reqs,
++                lz_force=int(lz_force), lz_eager=int(lz_eager), LAZY=True,
++            )
+         # This decision kernel fast-exits per request when no block boundary is
+         # crossed. Avoiding the launch would require a CPU sync under async
+         # scheduling.
+@@ -209,6 +238,7 @@
+             num_reqs,
+             BLOCK_SIZE=block,
+             MAMBA_BLOCK_SIZE=ctx.block_size,
++            **lz_kwargs,
+         )
+ 
+         if replayssm is not None:
+@@ -224,6 +254,7 @@
+             self._mamba_src_col_gpu,
+             self._mamba_src_off_gpu,
+             input_batch.idx_mapping,
++            lz_force=lz_force,
+         )
+ 
+     def prepare_attn(
+@@ -382,8 +413,10 @@
+                     idx_mapping,
+                     num_sampled,
+                     self.num_accepted_tokens_gpu,
++                    **self._lz_post_kwargs(),
+                 )
+             else:
++                assert not self._lz_lazy_step, "[gdnlazy] verify step without a per-row accepted count"
+                 # Fill with single value.
+                 _fill_num_accepted_kernel[(num_reqs,)](
+                     idx_mapping,
+@@ -425,6 +458,16 @@
+             num_computed_tokens,
+         )
+ 
++    def _lz_post_kwargs(self) -> dict[str, Any]:
++        """[gdnlazy] Arguments that make the accepted-count scatter commit the log counters too."""
++        if self._lz is None:
++            return {}
++        lazy_step, self._lz_lazy_step = self._lz_lazy_step, False
++        return dict(
++            lz_ptr=self._lz.ctr, lz_stride=self._lz.max_reqs, lz_lazy_step=int(lazy_step), LAZY=True,
++            MM=self.vllm_config.num_speculative_tokens + 1, CAP=gdn_lazy.CAP,
++        )
++
+     def _publish_replayssm_trackers(
+         self,
+         idx_mapping: torch.Tensor,
+@@ -473,13 +516,30 @@
+     idx_mapping_ptr,  # [num_reqs] batch_idx -> req_state_idx (-1 to skip)
+     num_sampled_ptr,  # [num_reqs]
+     num_accepted_ptr,  # [max_num_reqs]
++    lz_ptr=None,  # [gdnlazy] [rep, start, rep snapshot] x max_num_reqs
++    lz_stride=0,
++    lz_lazy_step=0,
++    LAZY: tl.constexpr = False,
++    MM: tl.constexpr = 1,
++    CAP: tl.constexpr = 1,
+ ):
+     row = tl.program_id(0)
+     req_state_idx = tl.load(idx_mapping_ptr + row)
+     if req_state_idx < 0:
+         return
+     num_sampled = tl.load(num_sampled_ptr + row)
+-    tl.store(num_accepted_ptr + req_state_idx, tl.maximum(num_sampled, 1))
++    accepted = tl.maximum(num_sampled, 1)
++    tl.store(num_accepted_ptr + req_state_idx, accepted)
++    if LAZY:
++        rep = tl.load(lz_ptr + req_state_idx)
++        start = tl.load(lz_ptr + lz_stride + req_state_idx)
++        if lz_lazy_step != 0:
++            rep, start = lazy_advance(rep, start, accepted, MM, CAP)
++        else:
++            rep = -1
++        tl.store(lz_ptr + req_state_idx, rep)
++        tl.store(lz_ptr + lz_stride + req_state_idx, start)
++        tl.store(lz_ptr + 2 * lz_stride + req_state_idx, rep)
+ 
+ 
+ @triton.jit

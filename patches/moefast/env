@@ -1,2 +1,6 @@
 QWEN4_MOEFAST=1
 QWEN4_MOEFAST_FUSE=0
+# [sumadd] top-k sum + shared-expert add in one kernel for M <= 32 (bitwise equal to the two stock ops)
+QWEN4_MOEFAST_SUMADD=1
+# Marlin rows per expert segment at M >= 1024 (stock picks 64; 48 pads less, rounding-only change)
+QWEN4_MARLIN_PREFILL_BSM=48

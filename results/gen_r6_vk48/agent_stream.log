@@ -1,0 +1,11 @@
+system prompt 463 tokens; model_limit=262144
+[short] target=2048 user~1574 err=0.32%
+[short] warmup 1/1 done
+[short] rep 1/3: cold ttft=201ms prefill=10328 tok/s; warm ttft=54ms hits=2176 decode=354.1 tok/s AL=2.361111111111111
+[short] rep 2/3: cold ttft=202ms prefill=10295 tok/s; warm ttft=59ms hits=2176 decode=390.2 tok/s AL=2.6288659793814433
+[short] rep 3/3: cold ttft=203ms prefill=10247 tok/s; warm ttft=55ms hits=2176 decode=381.4 tok/s AL=2.5858585858585856
+[64k] target=65536 user~65222 err=0.25%
+[64k] warmup 1/1 done
+[64k] rep 1/2: cold ttft=6116ms prefill=10747 tok/s; warm ttft=116ms hits=65280 decode=373.3 tok/s AL=2.5858585858585856
+[64k] rep 2/2: cold ttft=6121ms prefill=10739 tok/s; warm ttft=126ms hits=65280 decode=357.8 tok/s AL=2.4854368932038833
+wrote results/gen_r6_vk48/agent_stream.json

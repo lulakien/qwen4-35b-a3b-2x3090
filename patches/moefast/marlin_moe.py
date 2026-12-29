@@ -63,6 +63,12 @@ if __import__("os").environ.get("QWEN4_MOEFAST", "0") == "1":
     import moefast as _moefast  # noqa: E402
 
 
+
+# sm86 patch: one-shot replacement of the next moe_sum, fn(rows [M, topk, H], out [M, H]); set by pov's _sp_mlp
+PREFILL_SUM: list = [None]
+PREFILL_MID: list = [None]  # called between the two GEMMs while set
+_PREFILL_BSM = int(__import__("os").environ.get("QWEN4_MARLIN_PREFILL_BSM", "0"))
+
 def _fused_marlin_moe(
     hidden_states: torch.Tensor,
     w1: torch.Tensor,
@@ -170,6 +176,9 @@ def _fused_marlin_moe(
             topk_ids=topk_ids,
             expert_map=expert_map,
         )
+
+    if PREFILL_MID[0] is not None:
+        PREFILL_MID[0]()  # sm86 patch: queue other prefill work between the two GEMMs (pov overlay, model.py)
 
     if output is None:
         output = intermediate_cache3
@@ -316,6 +325,8 @@ def fused_marlin_moe(
     for block_size_m in [8, 16, 32, 48, 64]:
         if M * topk / E / block_size_m < 0.9:
             break
+    if _PREFILL_BSM and M >= 1024:  # sm86 patch: prefill experiment, less padding per expert segment
+        block_size_m = _PREFILL_BSM
 
     mf = (
         None
@@ -874,6 +885,12 @@ class MarlinExperts(LoRAExpertsMixin, MarlinExpertsBase):
         topk_ids: torch.Tensor,
         expert_map: torch.Tensor | None,
     ) -> None:
+        fn, PREFILL_SUM[0] = PREFILL_SUM[0], None
+        if fn is not None and expert_map is None and input.dim() == 3:
+            fn(input, output)  # sm86 patch: routed sum + gated shared expert in one kernel (pov overlay, model.py)
+            return
+        if _moefast is not None and _moefast.sumadd_stash(input, output, expert_map):
+            return  # [moefast] summed together with the shared-expert add (moe_runner.py)
         if expert_map is not None:
             ops.moe_sum(input, output, topk_ids, expert_map)
         else:

@@ -4,3 +4,11 @@ QWEN4_POV_PRE=1
 QWEN4_POV_ATTN_SPLIT=1
 QWEN4_POV_ATTN_SPLIT_QSA=1
 QWEN4_POV_PRE_QSA=1
+# [lmpipe] target lm_head in vocabulary slices, each slice's all-gather overlapping the next slice (plan for <= 4 logit rows / more)
+QWEN4_LMHEAD_PIPE=93120+24832+6208/24832+24832+24832+24832+12416+6208+6208
+# [hcsp] prefill: each rank computes the hyper-connection mixes of its own token rows only (reduce-scatter -> mix -> all-gather, same PCIe bytes)
+QWEN4_POV_HCSP=1
+# rank 0's share of those rows; 0.54 was tuned on a box whose GPU1 is ~6% slower, 0.5 = even split
+QWEN4_POV_HCSP_FRAC=0.54
+# prefill: routed top-k sum + shared-expert gate + add in one fp32 kernel
+QWEN4_POV_MOESUM=1

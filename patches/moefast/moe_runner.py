@@ -797,6 +797,16 @@ class MoERunner(MoERunnerInterface):
             )
         )
 
+        if _moefast is not None:  # [moefast] sumadd: defer the top-k sum to the shared-expert add below
+            _moefast.sumadd_begin(
+                self._shared_experts is not None
+                and self.routed_output_transform is None
+                and og_hidden_dim_pre_xform is None
+                and self.routed_scaling_factor == 1.0
+                and not self._fused_output_is_reduced
+                and self.moe_config.dp_size == 1
+                and not self.moe_config.is_sequence_parallel
+            )
         result = self._forward_entry(
             hidden_states,
             router_logits,
@@ -856,9 +866,12 @@ class MoERunner(MoERunnerInterface):
             )
         else:
             fused_output = self.apply_routed_output_transform(fused_output)
-            result = (
-                fused_output if shared_output is None else shared_output + fused_output
-            )
+            if shared_output is None:
+                result = fused_output
+            elif _moefast is not None:  # [moefast] sumadd (plain add unless the top-k sum was deferred)
+                result = _moefast.sumadd_finish(shared_output, fused_output)
+            else:
+                result = shared_output + fused_output
 
         result = self._maybe_reduce_final_output(
             result, og_hidden_dim_post_xform, fused_output_is_reduced

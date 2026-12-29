@@ -13,14 +13,14 @@ Overlays replace **whole files** of one exact image build. They will not apply t
 |---|---|---|
 | `skinny86` | Triton split-K skinny GEMM for decode token counts (M <= 16), per-shape plans tuned on a 3090 | summation order |
 | `hostar_ce` | TP2 all-reduce through mapped host memory (small messages) and the DMA copy engines (prefill sizes); `VLLM_CE_ALLGATHER=1`: the eager target-logits all-gather through the copy engines too (also in `pov/cear.py`); no P2P needed | bit-exact vs NCCL |
-| `hostll` | low-latency (flag-in-word) all-reduce for messages <= 16 KB; list after `hostar_ce`. `HOSTAR_PF_BLOCKS=16` extra CTAs (sleeping `HOSTAR_PF_DELAY_NS=1500` first) L2-prefetch the weights `hcfuse` names for the next mix | bit-exact |
-| `draftw8` | int8 draft head; `QWEN4_DRAFT_VOCAB`: the drafters score only the 98,304 most frequent tokens (+ special tokens), sharded over TP (`draft_vocab.py`, order from `tools/draft_vocab.py`); `QWEN4_DRAFT_BODY_W8` int8 DFlash2 body; `QWEN4_MTP_FC_REPL` replicated MTP fc | draft only, target exact |
+| `hostll` | low-latency (flag-in-word) all-reduce for messages <= 16 KB; list after `hostar_ce`. `HOSTAR_DX_MAX_BYTES`: 16-128 KB messages and int8 go through 1 KB chunks that carry their own checksum and sequence tag. One-kernel argmax / top-16 for split draft logits. `HOSTAR_PF_BLOCKS=16` extra CTAs (sleeping `HOSTAR_PF_DELAY_NS=700` first) L2-prefetch the weights `hcfuse` names for the next mix | bit-exact |
+| `draftw8` | int8 draft head; `QWEN4_DRAFT_VOCAB`: the drafters score only the 98,304 most frequent tokens (+ special tokens), sharded over TP (`draft_vocab.py`, order from `tools/draft_vocab.py`); `QWEN4_DRAFT_BODY_W8` int8 DFlash2 body; `QWEN4_MTP_FC_REPL` replicated MTP fc; `QWEN4_DRAFT_HOSTTK` DFlash2 top-16 in one kernel; `QWEN4_MTP_PREFILL_ROWS` MTP prefill finishes only the last token's row | draft only, target exact |
 | `qsa86` | sm_86 tile configs for QSA sparse attention | <= 1 bf16 ulp |
 | `w8dense` | int8 per-output-channel weights for the dense projections (GDN, QSA, HC, shared expert, MTP fc), quantized at load; needs `skinny86` | **weight change** (NLL unchanged, see REPORT.md section 7) |
-| `pov` | prefill all-reduce overlap + cross-layer pipelining (`QWEN4_POV_PIPE`, `QWEN4_POV_PRE`) + attention per part for single-sequence chunks >= 1,024 tokens (`QWEN4_POV_ATTN_SPLIT`, `QWEN4_POV_ATTN_SPLIT_QSA`, `QWEN4_POV_PRE_QSA`; uses the `gdn86`/`qsa86` hooks, falls back without them; `notes/attn-split.md`); list after `hostar_ce` (and `dflash2`) | summation order |
-| `gdn86` | GDN MTP decode through Triton V-tiled kernels for 1-2 requests; consumes `pov`'s prefetched projections | same per-row math |
+| `pov` | prefill all-reduce overlap + cross-layer pipelining (`QWEN4_POV_PIPE`, `QWEN4_POV_PRE`) + attention per part for single-sequence chunks >= 1,024 tokens (`QWEN4_POV_ATTN_SPLIT`, `QWEN4_POV_ATTN_SPLIT_QSA`, `QWEN4_POV_PRE_QSA`; uses the `gdn86`/`qsa86` hooks, falls back without them; `notes/attn-split.md`) + row-sharded hyper-connections (`QWEN4_POV_HCSP`, GPU 0's share in `QWEN4_POV_HCSP_FRAC`: 0.54 fits a slower GPU 1, 0.5 = equal cards) + one-kernel MoE sum (`QWEN4_POV_MOESUM`). Decode: target lm_head in slices whose gathers overlap (`QWEN4_LMHEAD_PIPE`); list after `hostar_ce` (and `dflash2`) | summation order |
+| `gdn86` | GDN decode in one launch with a per-token log instead of one full state per draft position (`QWEN4_GDN_LAZY`), qkvz + ba as one GEMV (`QWEN4_GDN_BA_FUSE`, needs `skinny86` and `w8dense`); consumes `pov`'s prefetched projections. Also replaces `mamba_utils.py` and `mamba_hybrid.py` | summation order |
 | `hcfuse` | the hyper-connection mix in one launch for M <= 16; needs `w8dense`. `QWEN4_HC_PREFETCH=1` tells `hostll` which mix's weights come next | error vs fp64 identical to unfused |
-| `moefast` | small-M MoE routing (top-k + Marlin alignment) in one kernel; deterministic alignment at every M | bitwise-identical expert choice |
+| `moefast` | small-M MoE routing (top-k + Marlin alignment) in one kernel; deterministic alignment at every M; `QWEN4_MOEFAST_SUMADD` top-k sum + shared add in one kernel; `QWEN4_MARLIN_PREFILL_BSM` prefill segment size | bitwise-identical expert choice; prefill rounding |
 | `dflash2` | the DFlash2 drafter's tap patch (agent profile only); list before `pov` | none |
 
 ## Optional
@@ -33,6 +33,9 @@ Overlays replace **whole files** of one exact image build. They will not apply t
 | `qsamr` | multi-row QSA prefill kernel. Faster on synthetic data, slightly slower end to end, so not used (`notes/qsamr.md`) |
 
 ## Debugging only
+
+`specfield`: forced-token replay (`vllm_xargs={"trace": [...]}` with `--enable-trace-replay`) for `bench/resume_check.py`,
+`preempt_check.py`, `warm_al.py` and `spec_state_check.py`. Never use it in a serving profile.
 
 `detdump`, `detprobe`, `detprobe_pov`: hooks that dump per-layer checksums to find where two runs diverge
 (`notes/determinism-sm86.md`). They slow the server down and write to the cache directory.
