@@ -22,7 +22,7 @@ it fast there, plus the launchers, the benchmark harness behind every number bel
 | KV cache | | BF16; FP8 E4M3 only on the `long1m` profile |
 
 Quality checks, same harness for every row ([REPORT.md section 7](REPORT.md#7-correctness)):
-- NLL on 6 fixed texts (885 tokens) is **0.983-0.986** as served, against 0.984-0.988 for the stock baseline and
+- NLL on 6 fixed texts (885 tokens) is **0.978** as served, against 0.984-0.988 for the stock baseline and
   0.979 published for the FP8 reference recipe.
 - int8 dense weights vs BF16: mean |Δlogprob| 0.030 against a 0.026 A/A floor, top-1 agreement 98.2% vs 98.6%.
 - Planted needles are found 3/3 at 16K, 64K, 128K and 250K, and at 1.04M on `long1m`. Tool-call streaming and
@@ -35,21 +35,21 @@ H100 deployment of the official weights.
 
 | | stock baseline (MTP=1) | **`launch/general.sh`** | **`launch/agent.sh`** |
 |---|---|---|---|
-| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **322 / 431** (+79% / +112%) | 273 / **571** (+52% / +181%) |
-| decode, 1 stream, prose / code (sampled) | 178 / 201 | 312 / 411 | 267 / 569 |
-| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 849 / **1,119** | 514 / 1,035 |
-| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 414 / 392 / 380 / 404 | 517 / 378 / 413 / 328 |
-| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.22 / 5.10 / 10.8 / 23.5 | **1.21 / 5.06 / 10.6 / 23.1** |
-| cold prefill at 64K (tok/s) | 7,278 | 12,899 | 12,986 |
-| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.071 / 0.120 | 0.095 / 0.078 |
-| KV pool (tokens) at 262K max-model-len | 651,295 | 590,324 | 544,090 |
+| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **355 / 460** (+97% / +127%) | 328 / **622** (+82% / +206%) |
+| decode, 1 stream, prose / code (sampled) | 178 / 201 | 313 / 423 | 293 / 567 |
+| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 887 / 1,190 | 785 / **1,271** |
+| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 437 / 455 / 428 / 441 | 566 / 538 / 373 / 398 |
+| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.22 / 5.04 / 10.7 / 23.4 | **1.20 / 4.99 / 10.5 / 22.9** |
+| cold prefill at 64K (tok/s) | 7,278 | 13,044 | 13,166 |
+| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.112 / 0.134 | 0.079 / 0.083 |
+| KV pool (tokens) at 262K max-model-len | 651,295 | 608,917 | 606,076 |
 
 - **general**: MTP k=2 speculative decoding. Best for mixed chat, prose and tool use.
   Uses Qwen's 2026-12-07 MTP weights ([update steps](REPORT.md#updating-the-mtp-weights-2026-12-07)); with the older ones
   code is ~7% slower.
 - **agent**: a DFlash2 drafter (k=7) instead of MTP, by default
   [dari-ai's agent-tuned one](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent): on tool calls 5.3 accepted tokens per step
-  against 3.5 with [RadixArk's](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2). 2.8x the stock speed on code; prose is ~15% slower than general and 4-stream prose ~40% slower. Its single-stream
+  against 3.5 with [RadixArk's](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2). 3.1x the stock speed on code; prose is ~10% slower than general. Each step verifies 2 to 7 drafts, chosen from the drafter's confidence. Recorded agent turns run at 400 tok/s end to end with one chat and 196 per chat with four. Its single-stream
   numbers move ±25% from run to run with acceptance length.
 - **long1m**: the general overlays with an FP8 KV cache, 1,048,576 max-model-len and a 1.32M-token KV pool.
   1M-token needle 3/3, cold TTFT 135 s; warm agent turn at 1M 0.45 s, decode at 1M depth 223 tok/s (the last two measured
@@ -59,7 +59,7 @@ H100 deployment of the official weights.
 - Batch-1 bit-exact outputs are available with `DET=1` at ~no cost (identical requests give identical tokens and
   logprobs; see Limitations).
 
-Raw data: [`results/final6_general`](results/final6_general), [`results/final6_agent`](results/final6_agent),
+Raw data: [`results/final7_general`](results/final7_general), [`results/final7_agent`](results/final7_agent),
 [`results/ctx1m_general_pov`](results/ctx1m_general_pov); index in [`results/README.md`](results/README.md).
 
 ## Quick start
@@ -98,7 +98,7 @@ copy-engine paths work unchanged.
 
 ```bash
 scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast"
-python3 scripts/table.py final6_general mylabel
+python3 scripts/table.py final7_general mylabel
 ```
 
 `fullsuite.sh` boots the configuration, runs [`bench/run_suite.sh`](bench/README.md) (decode at 1 and 4 streams,
@@ -137,11 +137,12 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to help.
 |---|---|---|---|
 | 1 | DFlash2 by content and batch size: DFlash2 for code, MTP-2 for prose, shorter k at 4+ streams | agent prose and 4-stream prose back to general's level | open |
 | 2 | **Fine-tune the DFlash2 drafter** on this target's own outputs: pipeline works end to end (`notes/drafter-finetune-runbook.md`), but round 1 (2.5M positions, hard-label CE) moved acceptance only within noise. Next: logit-matching loss, several times more data | agent prose acceptance 2.2 → ≥2.5 | round 1: no gain |
-| 3 | shorter drafts at 4+ streams (k = 4 or 7 by load) | +4% at 4 streams in one test | open |
+| 3 | a draft length per request instead of one per batch | +10% or more at 4 streams (simulated) | open, needs variable-length kernels |
 | 4 | real PCIe peer-to-peer between the cards (needs a patched NVIDIA driver) | most of the remaining all-reduce time | open |
 | 5 | calibrated expert quantization (GPTQ/AutoRound) instead of RTN | quality | waiting for calibration support |
 | 6 | numbers on other cards (3090 Ti, A5000, A6000, 4090), NVLink pairs, stock cards without gpu-unlock | coverage | **help wanted**: open a benchmark report |
 
+Done in round 7 (2027-01-02, `notes/speed-round7.md`): agent turns +17% with one chat and +29% with four, and several long chats keep their cache.
 Done in round 6 (2026-12-29): decode step -5% general, -8% agent, cold prefill +17-20%, an agent-tuned drafter.
 `notes/speed-round6.md`.
 

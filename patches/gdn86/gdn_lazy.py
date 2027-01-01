@@ -17,6 +17,12 @@ Everyone else who reads a state (block-boundary pre-copy, the copy that saves th
 boundary for the prefix cache, mixed prefill + decode steps) gets it rebuilt by the patched copy kernels in
 v1/worker/mamba_utils.py. The conv window and PLE's short conv keep the stock protocol.
 
+QWEN4_GDN_NOSCRATCH=1 (needs QWEN4_GDN_LAZY=1): nobody uses the per-draft-position state blocks any more, so the cache
+manager (MambaManager, same variable) stops reserving them. Batches that mix prefill and verify rows then keep the verify
+rows on this kernel too (`qwen_gdn_linear_attn.py`: `lz_mixed`) instead of materializing them for the stock kernels, and
+`eager` rows (one-token prompt tails) store the state after their one real token into the running block. Invariant: rep < 0
+implies num_accepted == 1, so no kernel looks past the running column.
+
 QWEN4_GDN_LAZY=eager keeps the one-launch kernel but stores every state as stock does (no protocol change at all).
 Tests: test_gdn_lazy.py, test_lazy_protocol.py.
 """
@@ -26,8 +32,13 @@ import torch
 
 from vllm.triton_utils import tl, triton
 
+__import__("sys").path.insert(0, os.environ.get("QWEN4_SKINNY86_DIR", "/skinny86"))
+import l2pf  # noqa: E402  [l2pf]
+from l2pf import pf_role  # noqa: E402
+
 MODE = os.environ.get("QWEN4_GDN_LAZY", "0")  # 0 = off, 1 = lazy commit, eager = one-launch kernel only
 ENABLED = MODE in ("1", "eager")
+NOSCRATCH = MODE == "1" and os.environ.get("QWEN4_GDN_NOSCRATCH", "0") == "1"  # keep in sync with MambaManager
 CAP = 0  # ring rows per request, set in attach(): 16 for 8 verify tokens (DFlash2 k=7), 8 for 3 (MTP-2)
 BV = int(os.environ.get("QWEN4_GDN_LAZY_BV", "8"))
 WARPS = int(os.environ.get("QWEN4_GDN_LAZY_WARPS", "0"))  # 0 = 1 warp up to 4 verify tokens, else 2
@@ -84,7 +95,8 @@ def _gdn_step_kernel(
     stride_qkv_row, stride_b_row, stride_a_row, stride_state_slot, stride_conv_slot, stride_conv_tok,
     stride_w_dim, stride_z_row, stride_indices_row, max_reqs, scale, eps,
     H: tl.constexpr, HV: tl.constexpr, K: tl.constexpr, V: tl.constexpr, BV: tl.constexpr,
-    MM: tl.constexpr, CAP: tl.constexpr, SIGMOID_GATE: tl.constexpr,
+    MM: tl.constexpr, CAP: tl.constexpr, SIGMOID_GATE: tl.constexpr, ONE: tl.constexpr = False,
+    pf=None, pfn=0, PF: tl.constexpr = 0, PFL: tl.constexpr = 128,
 ):
     """Grid (V // BV, requests, HV). See the module docstring; row_ctl rows: rep, start, request slot, eager."""
     i_v, i_n, i_hv = tl.program_id(0), tl.program_id(1), tl.program_id(2)
@@ -214,6 +226,9 @@ def _gdn_step_kernel(
            _log_row(p_log, 7, rep, start, HV * V + i_h * K + o_k, LW, CAP),
            _log_row(p_log, 8, rep, start, HV * V + i_h * K + o_k, LW, CAP))
 
+    if PF == 1:  # [l2pf] out_proj's weights, right after this CTA's own loads were issued
+        pf_role(i_n * (NV * HV) + i_hv * NV + i_v, tl.num_programs(1) * (NV * HV), pf, pfn, PFL)
+
     # ---- base state: the logged updates, same fp32 ops and order as the original steps ----------------------------
     for r in tl.static_range(MR):
         if r < rep:
@@ -257,10 +272,17 @@ def _gdn_step_kernel(
                 tl.store(p_n + HV * V + H * K + i_hv, decay)
                 if i_hv % R == 0:
                     tl.store(p_n + HV * V + i_h * K + o_k, kt)
-            if eager != 0:  # stock layout for this row: the state after every token
+            if ONE:  # no scratch blocks: an eager row has one real token (padding behind it is always rejected)
+                if t == 0:
+                    if eager != 0:
+                        tl.store(state + slot0 * stride_state_slot + p_state, S)
+            elif eager != 0:  # stock layout for this row: the state after every token
                 dst = tl.load(p_idx + t).to(tl.int64)
                 if dst > 0:
                     tl.store(state + dst * stride_state_slot + p_state, S)
+
+    if PF == 2:  # [l2pf] same, after the token loop
+        pf_role(i_n * (NV * HV) + i_hv * NV + i_v, tl.num_programs(1) * (NV * HV), pf, pfn, PFL)
 
     # ---- gated RMSNorm by the last CTA of the value head; q, k conv window by the last CTA of the key head ------
     tl.debug_barrier()
@@ -318,6 +340,8 @@ class LazyState:
         self.row_ctl[0].fill_(-1)
         self.row_ctl[2].copy_(torch.arange(max_reqs))
         self.row_ctl[3].fill_(1)
+        # `row_ctl` columns of the verify rows of a batch that also has prefill rows (QWEN4_GDN_NOSCRATCH)
+        self.mixed_ctl: torch.Tensor | None = None
         self.log: torch.Tensor | None = None
         # CTA arrival counters of the fused norm / conv-window shift; zero between launches (one stream)
         self.cnt = torch.zeros((2, max_reqs * max(H, HV)), dtype=torch.int32, device=device)
@@ -354,8 +378,11 @@ def unsupported_reason(layer, vllm_config) -> str | None:
         return "conv state layout"
     if layer.get_state_dtype()[1] != torch.float32 or layer.beta_scale != 1.0:
         return "fp32 state only"
-    if layer.num_v_heads % layer.num_k_heads or getattr(vllm_config, "kv_transfer_config", None) is not None:
-        return "head layout or KV connector"
+    if layer.num_v_heads % layer.num_k_heads:
+        return "head layout"
+    # A connector reads only block-boundary states the cache manager hands off, and those are always materialized.
+    if getattr(vllm_config, "kv_transfer_config", None) is not None and os.environ.get("QWEN4_GDN_LAZY_CONNECTOR") != "1":
+        return "KV connector"
     return None
 
 
@@ -378,10 +405,27 @@ def attach(layer, vllm_config) -> None:
     layer._lz_log = lz.log
 
 
+_PF_BYTES = l2pf.SPEC.get("gdnout", 0)
+_PF_MODE = int(os.environ.get("QWEN4_L2PF_GDN_MODE", "2"))
+_PF_MAXTOK = int(os.environ.get("QWEN4_L2PF_GDN_MAXTOK", "4"))
+
+
+def _pf_args(layer, MM: int) -> dict:
+    """[l2pf] QWEN4_L2PF gdnout=MB: this kernel preloads the first MB of out_proj's weight, the GEMV right after it.
+    Only up to QWEN4_L2PF_GDN_MAXTOK (4) verify tokens: with 8 the step kernel itself gets slower by more than it saves."""
+    if not _PF_BYTES or MM > _PF_MAXTOK:
+        return {}
+    w = layer.out_proj.weight
+    l2pf.once("GDN out_proj preloaded by the GDN step")
+    w = w.view(-1).view(torch.int8)[:_PF_BYTES]
+    return dict(pf=w, pfn=w.numel(), PF=_PF_MODE)
+
+
 def decode(*, layer, mixed_qkv, a, b, state_indices, cu_seqlens, num_accepted_tokens, conv_state, state,
-           output_gate, out) -> None:
+           output_gate, out, row_ctl=None) -> None:
     """conv + gated delta rule + gated RMSNorm of one verify step. conv_state: [slots, tokens, channels]."""
     lz = KERNEL_STATE
+    row_ctl = lz.row_ctl if row_ctl is None else row_ctl
     n, HV, V = out.shape
     nreq, MM = state_indices.shape
     w = layer.conv1d.weight.view(layer.conv1d.weight.size(0), layer.conv1d.weight.size(2))
@@ -394,8 +438,8 @@ def decode(*, layer, mixed_qkv, a, b, state_indices, cu_seqlens, num_accepted_to
     sum_sq = torch.empty((n, HV, V // BV), dtype=torch.float32, device=out.device)
     _gdn_step_kernel[(V // BV, nreq, HV)](
         mixed_qkv, b, a, layer.A_log, layer.dt_bias, state, conv_state, w, output_gate, layer.norm.weight,
-        state_indices, cu_seqlens, num_accepted_tokens, lz.row_ctl, layer._lz_log, out, sum_sq, lz.cnt[0], lz.cnt[1],
+        state_indices, cu_seqlens, num_accepted_tokens, row_ctl, layer._lz_log, out, sum_sq, lz.cnt[0], lz.cnt[1],
         mixed_qkv.stride(0), b.stride(0), a.stride(0), state.stride(0), conv_state.stride(0), conv_state.stride(1),
-        w.stride(0), output_gate.stride(0), state_indices.stride(0), lz.max_reqs, lz.K ** -0.5,
-        layer.layer_norm_epsilon, H=lz.H, HV=HV, K=lz.K, V=V, BV=BV, MM=MM, CAP=CAP,
-        SIGMOID_GATE=layer.norm.activation == "sigmoid", num_warps=warps(MM))
+        w.stride(0), output_gate.stride(0), state_indices.stride(0), row_ctl.stride(0), lz.K ** -0.5,
+        layer.layer_norm_epsilon, **_pf_args(layer, MM), H=lz.H, HV=HV, K=lz.K, V=V, BV=BV, MM=MM, CAP=CAP,
+        SIGMOID_GATE=layer.norm.activation == "sigmoid", ONE=NOSCRATCH, num_warps=warps(MM))

@@ -1,0 +1,221 @@
+--- a/vllm/models/qwen4_exp/nvidia/model_state.py
++++ b/vllm/models/qwen4_exp/nvidia/model_state.py
+@@ -2,6 +2,7 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """Model-runner state for Qwen4Exp PLE inputs."""
+ 
++import os
+ from typing import Any
+ 
+ import torch
+@@ -13,6 +14,8 @@
+ from vllm.v1.worker.gpu.model_states.mamba_hybrid import MambaHybridModelState
+ from vllm.v1.worker.gpu.states import RequestState
+ 
++from vllm.triton_utils import tl, triton
++
+ from .ngram_embedding import (
+     Qwen4ExpNGramEmbedding,
+     Qwen4ExpPLEHostStagedEmbedding,
+@@ -20,6 +23,30 @@
+ )
+ 
+ 
++# [inprep] QWEN4_INPREP=1: PLE's query offsets and n-gram context in one launch instead of 14 (integer copies only)
++_INPREP = os.environ.get("QWEN4_INPREP", "0") == "1"
++
++
++@triton.jit(do_not_specialize=["num_reqs", "num_padded", "stride_tokens"])
++def _ple_inputs_kernel(qsl_in, qsl_out, idx_mapping, num_computed, token_ids, context, num_reqs, num_padded,
++                       stride_tokens, eos, QN: tl.constexpr, MAXR: tl.constexpr, CL: tl.constexpr, B: tl.constexpr):
++    """qsl_out[:num_padded + 1] = qsl_in, rest = qsl_in[num_padded]; context[r] = the CL tokens before row r's computed
++    length (eos where there is none, and in unused rows). Grid: 1 + MAXR programs (offsets; one per context row)."""
++    pid = tl.program_id(0)
++    if pid == 0:
++        i = tl.arange(0, B)
++        tl.store(qsl_out + i, tl.load(qsl_in + tl.minimum(i, num_padded)), mask=i < QN)
++    else:
++        row = pid - 1
++        c = tl.arange(0, CL)
++        tok = tl.full([CL], eos, tl.int32)
++        if row < num_reqs:
++            req = tl.load(idx_mapping + row).to(tl.int64)
++            pos = tl.load(num_computed + req).to(tl.int64) - CL + c
++            tok = tl.where(pos >= 0, tl.load(token_ids + req * stride_tokens + tl.maximum(pos, 0)).to(tl.int32), tok)
++        tl.store(context + row * CL + c, tok)
++
++
+ class Qwen4ExpModelState(MambaHybridModelState):
+     """Add rollback-safe PLE n-gram context to the model inputs."""
+ 
+@@ -107,6 +134,19 @@
+ 
+         num_reqs_padded = input_batch.num_reqs_after_padding
+         query_start_loc = self.ple_query_start_loc
++        cl = self.ngram_context_len
++        if _INPREP and not self.host_staged_modules and cl & (cl - 1) == 0:
++            tokens = req_states.all_token_ids.gpu
++            src = input_batch.query_start_loc
++            assert src.shape[0] == num_reqs_padded + 1 and src.is_contiguous() and tokens.stride(1) == 1
++            assert src.dtype == query_start_loc.dtype == tokens.dtype == torch.int32
++            _ple_inputs_kernel[(1 + self.max_num_reqs,)](
++                src, query_start_loc, input_batch.idx_mapping, req_states.num_computed_tokens.gpu, tokens,
++                self.ngram_context, input_batch.num_reqs, num_reqs_padded, tokens.stride(0), self.ngram_eos_token_id,
++                QN=query_start_loc.shape[0], MAXR=self.max_num_reqs, CL=cl,
++                B=triton.next_power_of_2(query_start_loc.shape[0]), num_warps=1)
++            model_inputs.update(query_start_loc=query_start_loc, ngram_context=self.ngram_context)
++            return model_inputs
+         query_start_loc[: num_reqs_padded + 1].copy_(input_batch.query_start_loc)
+         # Represent unused capacity as trailing zero-length requests.
+         query_start_loc[num_reqs_padded + 1 :].copy_(input_batch.query_start_loc[-1])
+--- a/vllm/v1/attention/backends/gdn_attn.py
++++ b/vllm/v1/attention/backends/gdn_attn.py
+@@ -8,6 +8,7 @@
+ 
+ import torch
+ 
++from vllm.v1.attention.backends import inprep86  # [inprep]
+ from vllm._aiter_ops import rocm_aiter_ops
+ from vllm.config import VllmConfig
+ from vllm.model_executor.layers.mamba.abstract import (
+@@ -464,7 +465,6 @@
+             non_spec_query_start_loc_cpu = query_start_loc_cpu
+             num_accepted_tokens = None
+         else:
+-            query_lens = query_start_loc[1:] - query_start_loc[:-1]
+             assert spec_sequence_masks_cpu is not None
+             non_spec_sequence_masks_cpu = ~spec_sequence_masks_cpu
+             query_lens_cpu = query_start_loc_cpu[1:] - query_start_loc_cpu[:-1]
+@@ -505,11 +505,21 @@
+                     num_spec_decodes * (self.num_spec + 1),
+                     query_start_loc_cpu[-1].item(),
+                 )
+-                spec_token_indx = torch.arange(
+-                    spec_token_size,
+-                    dtype=torch.int32,
+-                    device=query_start_loc.device,
+-                )
++                if inprep86.ENABLED:  # [inprep] constant content
++                    if self.__dict__.get("_inprep_arange") is None:
++                        self._inprep_arange = torch.arange(
++                            self.decode_cudagraph_max_bs * (self.num_spec + 1) + 64,
++                            dtype=torch.int32,
++                            device=query_start_loc.device,
++                        )
++                if inprep86.ENABLED and spec_token_size <= self._inprep_arange.shape[0]:
++                    spec_token_indx = self._inprep_arange[:spec_token_size]
++                else:
++                    spec_token_indx = torch.arange(
++                        spec_token_size,
++                        dtype=torch.int32,
++                        device=query_start_loc.device,
++                    )
+                 non_spec_token_indx = torch.empty(
+                     0, dtype=torch.int32, device=query_start_loc.device
+                 )
+@@ -526,6 +536,7 @@
+                 non_spec_query_start_loc = None
+                 non_spec_query_start_loc_cpu = None
+             else:
++                query_lens = query_start_loc[1:] - query_start_loc[:-1]
+                 spec_token_masks = torch.repeat_interleave(
+                     spec_sequence_masks,
+                     query_lens,
+@@ -713,41 +724,32 @@
+             num_prefills, num_decodes, num_spec_decodes, num_spec_decode_tokens
+         ):
+             assert spec_sequence_masks is not None
+-            self.spec_state_indices_tensor[:num_spec_decodes].copy_(
+-                spec_state_indices_tensor, non_blocking=True
+-            )
++            todo = [  # [inprep] one launch for the copies below
++                (self.spec_state_indices_tensor[:num_spec_decodes], spec_state_indices_tensor),
++                (self.spec_sequence_masks[:num_spec_decodes], spec_sequence_masks[:num_spec_decodes]),
++            ]
+             spec_state_indices_tensor = self.spec_state_indices_tensor[:batch_size]
+             spec_state_indices_tensor[num_spec_decodes:].fill_(NULL_BLOCK_ID)
+ 
+-            self.spec_sequence_masks[:num_spec_decodes].copy_(
+-                spec_sequence_masks[:num_spec_decodes], non_blocking=True
+-            )
+             spec_sequence_masks = self.spec_sequence_masks[:batch_size]
+             spec_sequence_masks[num_spec_decodes:].fill_(False)
+ 
+             assert non_spec_token_indx is not None and spec_token_indx is not None
+-            self.non_spec_token_indx[: non_spec_token_indx.size(0)].copy_(
+-                non_spec_token_indx, non_blocking=True
+-            )
++            todo.append((self.non_spec_token_indx[: non_spec_token_indx.size(0)], non_spec_token_indx))
+             non_spec_token_indx = self.non_spec_token_indx[
+                 : non_spec_token_indx.size(0)
+             ]
+ 
+-            self.spec_token_indx[: spec_token_indx.size(0)].copy_(
+-                spec_token_indx, non_blocking=True
+-            )
++            todo.append((self.spec_token_indx[: spec_token_indx.size(0)], spec_token_indx))
+             spec_token_indx = self.spec_token_indx[: spec_token_indx.size(0)]
+ 
+-            self.spec_query_start_loc[: num_spec_decodes + 1].copy_(
+-                spec_query_start_loc, non_blocking=True
+-            )
++            todo.append((self.spec_query_start_loc[: num_spec_decodes + 1], spec_query_start_loc))
+             spec_num_query_tokens = spec_query_start_loc[-1]  # type: ignore[index]
+             spec_query_start_loc = self.spec_query_start_loc[: batch_size + 1]
+             spec_query_start_loc[num_spec_decodes + 1 :].fill_(spec_num_query_tokens)
+ 
+-            self.num_accepted_tokens[:num_spec_decodes].copy_(
+-                num_accepted_tokens, non_blocking=True
+-            )
++            todo.append((self.num_accepted_tokens[:num_spec_decodes], num_accepted_tokens))
++            inprep86.copy_batch(todo)
+             num_accepted_tokens = self.num_accepted_tokens[:batch_size]
+             num_accepted_tokens[num_spec_decodes:].fill_(1)
+ 
+--- a/vllm/v1/attention/backends/short_conv_attn.py
++++ b/vllm/v1/attention/backends/short_conv_attn.py
+@@ -5,6 +5,7 @@
+ 
+ import torch
+ 
++from vllm.v1.attention.backends import inprep86  # [inprep]
+ from vllm.config import VllmConfig
+ from vllm.model_executor.layers.mamba.checkpoint import (
+     MambaPrefillCheckpointBuilder,
+@@ -494,29 +495,24 @@
+             and num_spec_decode_tokens <= self.decode_cudagraph_max_tokens
+         ):
+             assert spec_state_indices_tensor is not None
+-            self.spec_state_indices_tensor[:num_spec_decodes].copy_(
+-                spec_state_indices_tensor, non_blocking=True
+-            )
++            todo = [  # [inprep] one launch for the copies below
++                (self.spec_state_indices_tensor[:num_spec_decodes], spec_state_indices_tensor),
++                (self.spec_sequence_masks[:batch_size], spec_sequence_masks[:batch_size]),
++            ]
+             spec_state_indices_tensor = self.spec_state_indices_tensor[:batch_size]
+             spec_state_indices_tensor[num_spec_decodes:].fill_(NULL_BLOCK_ID)
+ 
+-            self.spec_sequence_masks[:batch_size].copy_(
+-                spec_sequence_masks[:batch_size], non_blocking=True
+-            )
+             spec_sequence_masks = self.spec_sequence_masks[:batch_size]
+ 
+             assert spec_query_start_loc is not None
+-            self.spec_query_start_loc[: num_spec_decodes + 1].copy_(
+-                spec_query_start_loc, non_blocking=True
+-            )
++            todo.append((self.spec_query_start_loc[: num_spec_decodes + 1], spec_query_start_loc))
+             spec_num_query_tokens = spec_query_start_loc[-1]
+             spec_query_start_loc = self.spec_query_start_loc[: batch_size + 1]
+             spec_query_start_loc[num_spec_decodes + 1 :].fill_(spec_num_query_tokens)
+ 
+             assert num_accepted_tokens is not None
+-            self.num_accepted_tokens[:num_spec_decodes].copy_(
+-                num_accepted_tokens, non_blocking=True
+-            )
++            todo.append((self.num_accepted_tokens[:num_spec_decodes], num_accepted_tokens))
++            inprep86.copy_batch(todo)
+             num_accepted_tokens = self.num_accepted_tokens[:batch_size]
+             num_accepted_tokens[num_spec_decodes:].fill_(1)
+ 

@@ -1,6 +1,6 @@
---- ../../ref/vllm-image/models/qwen4_exp/nvidia/hyperconnection.py	2026-12-03 15:37:01.000000000 +0300
-+++ hyperconnection.py	2026-12-04 18:52:18.606116198 +0300
-@@ -56,6 +56,19 @@
+--- a/vllm/models/qwen4_exp/nvidia/hyperconnection.py
++++ b/vllm/models/qwen4_exp/nvidia/hyperconnection.py
+@@ -56,6 +56,50 @@
      hc_up_gate_mix_triton_supported,
  )
  
@@ -17,10 +17,41 @@
 +    _sys.path.insert(0, __import__("os").environ.get("QWEN4_HCFUSE_DIR", "/hcfuse"))
 +    import hcfuse as _HCFUSE  # noqa: E402
 +
++
++# sm86 patch (opt-in, QWEN4_HC_PREFETCH=1 with the hostll overlay's HOSTAR_PF_BLOCKS > 0): every fused mix learns
++# which fused mix ran right after it (its successor) and, once known, arms an L2 prefetch of the successor's int8
++# weights; the next host all-reduce (the one between this block and the successor's mix) issues it from extra CTAs
++# while it waits on PCIe. A hint only: a stale or wrong successor costs bandwidth, never correctness. In decode the
++# order is fixed, so CUDA-graph capture bakes the right addresses.
++_HC_PREFETCH = __import__("os").environ.get("QWEN4_HC_PREFETCH", "0") == "1"
++_HC_PF_LAST: list = [None]
++# [l2pf] QWEN4_L2PF gate:MB: the fused mix before a MoE block preloads the router gate's weight into L2 (l2pf.py);
++# QWEN4_L2PF_MIX_MODE = hcfuse's PF (1 up tail, 2 down tail, 3 extra CTAs)
++if _HCFUSE is not None:
++    import l2pf as _PF  # noqa: E402
++
++    _PF_MIX = "gate" in _PF.SPEC
++    _PF_MIX_MODE = int(__import__("os").environ.get("QWEN4_L2PF_MIX_MODE", "1"))
++else:
++    _PF, _PF_MIX, _PF_MIX_MODE = None, 0, 1
++
++
++def _hc_prefetch_next(mod, wd: torch.Tensor, wu: torch.Tensor) -> None:
++    if not _HC_PREFETCH:
++        return
++    prev = _HC_PF_LAST[0]
++    if prev is not None and prev is not mod:
++        prev.__dict__["_hc_pf_next"] = (wd, wu)
++    _HC_PF_LAST[0] = mod
++    nxt = mod.__dict__.get("_hc_pf_next")
++    har = __import__("sys").modules.get("hostar")
++    if nxt is not None and har is not None and hasattr(har, "set_prefetch"):
++        har.set_prefetch(*nxt)
++
  
  # ---------------------------------------------------------------------------
  # Gated-residual variant
-@@ -179,6 +192,40 @@
+@@ -179,6 +223,46 @@
                  torch.accelerator.current_device_index(),
              )
  
@@ -54,14 +85,20 @@
 +            xn, down.weight, up.weight, self.hc_count, self.hc_lowrank, n_inj
 +        ):
 +            return None
-+        return _HCFUSE.hc_mix(
-+            xn, down.weight, sd, up.weight, su, self.hc_count, self.hc_lowrank, n_inj
++        res = _HCFUSE.hc_mix(
++            xn, down.weight, sd, up.weight, su, self.hc_count, self.hc_lowrank, n_inj,
++            pf=[w] if _PF_MIX and (w := _PF.hint(self)) is not None else None,
++            pf_mode=_PF_MIX_MODE,
 +        )
++        if _PF_MIX:  # [l2pf] learn which tagged GEMV follows this mix (none after a final mixer)
++            _PF.expect(self if self.use_combine else None)
++        _hc_prefetch_next(self, down.weight, up.weight)
++        return res
 +
      def _down_and_inject(
          self, xn: torch.Tensor
      ) -> tuple[torch.Tensor, torch.Tensor | None]:
-@@ -249,6 +296,10 @@
+@@ -249,6 +333,10 @@
              self.hc_count,
          )
  
@@ -72,7 +109,7 @@
          lowrank, injection = self._down_and_inject(xn)
          block_input = self._up_gate_mix(lowrank, xn)
  
-@@ -276,6 +327,10 @@
+@@ -276,6 +364,10 @@
              self.hc_count,
          )
  

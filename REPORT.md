@@ -7,22 +7,22 @@ Inkling containers and ports (8010-8013) were not touched. The Qwen server is th
 
 | | stock baseline (MTP=1) | **`launch/general.sh`** | **`launch/agent.sh`** |
 |---|---|---|---|
-| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **322 / 431** (+79% / +112%) | 273 / **571** (+52% / +181%) |
-| decode, 1 stream, prose / code (sampled) | 178 / 201 | 312 / 411 | 267 / 569 |
-| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 849 / **1,119** | 514 / 1,035 |
-| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 414 / 392 / 380 / 404 | 517 / 378 / 413 / 328 |
-| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.22 / 5.10 / 10.8 / 23.5 | **1.21 / 5.06 / 10.6 / 23.1** |
-| cold prefill at 64K (tok/s) | 7,278 | 12,899 | 12,986 |
-| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.071 / 0.120 | 0.095 / 0.078 |
+| decode, 1 stream, prose / code (greedy, tok/s) | 180 / 203 | **355 / 460** (+97% / +127%) | 328 / **622** (+82% / +206%) |
+| decode, 1 stream, prose / code (sampled) | 178 / 201 | 313 / 423 | 293 / 567 |
+| 4 streams aggregate, prose / code (tok/s) | 536 / 617 | 887 / 1,190 | 785 / **1,271** |
+| agent stream decode at 16K / 64K / 131K / 262K | 199 / 199 / 196 / 191 | 437 / 455 / 428 / 441 | 566 / 538 / 373 / 398 |
+| cold TTFT 16K / 64K / 131K / 262K (s) | 2.19 / 9.03 / 18.5 / 38.9 | 1.22 / 5.04 / 10.7 / 23.4 | **1.20 / 4.99 / 10.5 / 22.9** |
+| cold prefill at 64K (tok/s) | 7,278 | 13,044 | 13,166 |
+| warm agent-turn TTFT at 16K / 64K (s, prefix hit) | 0.071 / 0.119 | 0.112 / 0.134 | 0.079 / 0.083 |
 | needles 16K/64K/128K/250K (3 codes each) | 1/3*, 3/3, 3/3, 3/3 | 3/3 all | 3/3 all |
-| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.986 | 0.983 |
+| NLL, 6 fixed texts (885 tokens) | 0.984-0.988 | 0.978 | 0.978 |
 | tool-call stream/non-stream parity | pass** | pass | pass |
-| KV pool (tokens) at 262K max-model-len | 651,295 | 590,324 | 544,090 |
+| KV pool (tokens) at 262K max-model-len | 651,295 | 608,917 | 606,076 |
 
 \* harness bug: the answer budget (64 tokens) cut the answer short. Fixed to 256; 3/3 at every length since.
 \** passed once the harness tolerated engine nondeterminism (see Correctness).
 
-Profile numbers are `results/final6_*` (round 6, 2026-12-29: row-sharded hyper-connections in prefill, lazy GDN state, sliced lm_head, checksummed host all-reduce, dari-ai's agent drafter; `notes/speed-round6.md`). Round 5 is `results/final5_*` (2026-12-05: trimmed draft vocabulary, HC weight L2 prefetch from the all-reduce, `1x2048` gate plan, copy-engine logits all-gather, prefill attention split per part; see `notes/speed-round5.md` and `notes/attn-split.md`). Round 4 (hostll, gdn86, hcfuse, moefast, pov pipelining, replicated MTP fc, int8 DFlash2 body; `notes/speed-round4.md`) is `results/full4_*`, before it `results/final3_*` and `results/final2_*`. DFlash2 decode varies from turn to turn with acceptance length: 2.9-5.5 tokens per step on the same build, at an unchanged ~93-98 steps/s. Single agent-stream values can therefore move ±25% between runs.
+Profile numbers are `results/final7_*` (round 7, 2027-01-02: draft length chosen per step, resume states kept with their chat, screened lm_head, 64-token resume points; `notes/speed-round7.md`). Round 6 is `results/final6_*` (2026-12-29: row-sharded hyper-connections in prefill, lazy GDN state, sliced lm_head, checksummed host all-reduce, dari-ai's agent drafter; `notes/speed-round6.md`). Round 5 is `results/final5_*` (2026-12-05: trimmed draft vocabulary, HC weight L2 prefetch from the all-reduce, `1x2048` gate plan, copy-engine logits all-gather, prefill attention split per part; see `notes/speed-round5.md` and `notes/attn-split.md`). Round 4 (hostll, gdn86, hcfuse, moefast, pov pipelining, replicated MTP fc, int8 DFlash2 body; `notes/speed-round4.md`) is `results/full4_*`, before it `results/final3_*` and `results/final2_*`. DFlash2 decode varies from turn to turn with acceptance length: 2.9-5.5 tokens per step on the same build, at an unchanged ~93-98 steps/s. Single agent-stream values can therefore move ±25% between runs.
 
 - **general**: MTP k=2, int8 draft head, int8 dense projections (`w8dense`), skinny GEMMs, host/copy-engine all-reduce, prefill all-reduce overlap (`pov`), QSA tuning, 8192-token prefill chunks. Best for mixed chat, prose and tool use.
 - **agent**: the same overlays with a DFlash2 drafter (k=7; dari-ai's agent-tuned one if present, else RadixArk's) instead of MTP. 2.8× the stock speed on code; prose ~15% slower than general; 4-stream prose ~40% slower.

@@ -1,0 +1,433 @@
+--- a/vllm/v1/core/single_type_kv_cache_manager.py
++++ b/vllm/v1/core/single_type_kv_cache_manager.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ import itertools
++import os
+ from abc import ABC, abstractmethod
+ from collections import defaultdict
+ from collections.abc import Iterable, Sequence
+@@ -45,6 +46,14 @@
+ _FALLBACK_TIP: Final = BlockHash(b"")
+ 
+ 
++# qwen4-r7 (warm). 1 = a request's resume state (GDN/PLE) is evicted after everything else its chat holds, see
++# MambaManager._refresh_resume_state; 0 = stock
++_STATE_PIN = os.environ.get("QWEN4_STATE_PIN", "1") == "1"
++# qwen4-r7 (warm). 1 = states a chat has moved past (and the partial blocks kept to resume there) are evicted before other
++# chats' live blocks, see MambaManager._deprioritize_state; 0 = stock
++_STATE_DROP_OLD = os.environ.get("QWEN4_STATE_DROP_OLD", "1") == "1"
++
++
+ class SingleTypeKVCacheManager(ABC):
+     """An abstract base class for a manager that handle the kv cache management
+     logic of one specific type of attention layer.
+@@ -245,6 +254,13 @@
+         self.num_cached_block: dict[str, int] = {}
+ 
+         self.kv_cache_group_id = kv_cache_group_id
++        if isinstance(self, (FullAttentionManager, DFlashSlidingWindowManager)):
++            # qwen4-r7: groups with partial tail blocks, see
++            # MambaManager._deprioritize_state
++            block_pool.partial_tail_group_ids = (
++                *getattr(block_pool, "partial_tail_group_ids", ()),
++                kv_cache_group_id,
++            )
+         self._null_block = block_pool.null_block
+         # ``CacheConfig.enable_mamba_shared_prefix_checkpoint``, narrowed and set
+         # by ``KVCacheManager``; only a prefix-caching Mamba group ever gets it.
+@@ -1367,6 +1383,10 @@
+     recomputed.
+     """
+ 
++    # qwen4-r6: hits may end inside a block (--prefix-match-unit), like full
++    # attention. Without this the whole model falls back to block-sized hits.
++    supports_fine_grained_hash_lookup: ClassVar[bool] = True
++
+     @dataclass(frozen=True, slots=True)
+     class Params(SlidingWindowManager.Params):
+         num_speculative_tokens: int = 0
+@@ -1486,6 +1506,17 @@
+         """
+         assert isinstance(manager_config.params, DFlashSlidingWindowManager.Params)
+         assert dcp_world_size == 1
++        if alignment_tokens < block_size:
++            return cls._find_longest_fine_grained_hit(
++                block_hashes,
++                max_length,
++                kv_cache_group_ids,
++                block_pool,
++                block_size,
++                manager_config,
++                alignment_tokens,
++                num_request_tokens,
++            )
+         assert alignment_tokens % block_size == 0
+         block_hashes = resolve_block_hashes(
+             block_hashes,
+@@ -1522,6 +1553,162 @@
+         return computed_blocks, num_blocks * block_size
+ 
+     @classmethod
++    def _find_longest_fine_grained_hit(
++        cls,
++        block_hashes: BlockHashList,
++        max_length: int,
++        kv_cache_group_ids: list[int],
++        block_pool: BlockPool,
++        block_size: int,
++        manager_config: ManagerConfig,
++        alignment_tokens: int,
++        num_request_tokens: int | None,
++    ) -> tuple[tuple[list[KVCacheBlock], ...], int]:
++        """`find_longest_cache_hit` for hits that may end inside a block."""
++        assert block_size % alignment_tokens == 0
++        assert alignment_tokens == block_pool.hash_block_size
++        assert isinstance(block_hashes, Sequence)
++        if num_request_tokens is None:
++            num_request_tokens = max_length
++        max_length -= max_length % alignment_tokens
++        first_read = max(
++            num_request_tokens - cls.sliding_window_reach(manager_config), 0
++        )
++        if max_length <= first_read:
++            # Nothing below the hit is ever read. The block the hit ends in is
++            # left out, so the request gets a fresh one; its slots below the
++            # hit stay unwritten, which only a shorter fork could read (worse
++            # drafts, same output).
++            num_blocks = max_length // block_size
++            return (
++                tuple([block_pool.null_block] * num_blocks for _ in kv_cache_group_ids),
++                max_length,
++            )
++        first_block = first_read // block_size
++        computed_blocks: tuple[list[KVCacheBlock], ...] = tuple(
++            [block_pool.null_block] * first_block for _ in kv_cache_group_ids
++        )
++        scale = block_size // alignment_tokens
++        hit_length = first_read - first_read % alignment_tokens
++        for block_idx in range(first_block, cdiv(max_length, block_size)):
++            # Any cached boundary in the block covers all positions below it.
++            for fine_idx in range(
++                min((block_idx + 1) * scale, len(block_hashes)) - 1,
++                block_idx * scale - 1,
++                -1,
++            ):
++                if cached := block_pool.get_cached_block(
++                    block_hashes[fine_idx], kv_cache_group_ids
++                ):
++                    break
++            else:
++                break
++            end = min((fine_idx + 1) * alignment_tokens, max_length)
++            if end <= hit_length:
++                break
++            for computed, block in zip(computed_blocks, cached):
++                computed.append(block)
++            hit_length = end
++            if end < (block_idx + 1) * block_size:
++                break
++        return computed_blocks, hit_length
++
++    def _has_partial_local_hit(
++        self,
++        new_computed_blocks: Sequence[KVCacheBlock],
++        num_local_computed_tokens: int,
++    ) -> bool:
++        # A null tail means the block the hit ends in was never looked up.
++        return (
++            super()._has_partial_local_hit(
++                new_computed_blocks, num_local_computed_tokens
++            )
++            and not new_computed_blocks[-1].is_null
++        )
++
++    def _first_kept_block(self, num_prompt_tokens: int) -> int:
++        """First block a resume at the prompt's end reads."""
++        reach = self.sliding_window_reach(self.manager_config)
++        return max(num_prompt_tokens + 1 - reach, 0) // self.block_size
++
++    def _refine_block_mask(
++        self,
++        request: Request,
++        start_block: int,
++        end_block: int,
++        block_mask: list[bool] | None,
++    ) -> list[bool] | None:
++        # qwen4-r7: fine-grained hits also resume inside earlier output (the
++        # state at the last boundary crossed in decode), which reads the window
++        # below the resuming prompt's end. Key the output's blocks too; the
++        # ones that leave the window are unkeyed again in
++        # `remove_skipped_blocks`. Chunk tails further up stay unkeyed: keying
++        # them (the r6 version) put ~20 useless blocks per 64K prompt into the
++        # LRU, which pushed out other chats' states.
++        if block_mask is None or self.block_size == self.cache_hit_alignment_tokens:
++            return block_mask
++        first = self._first_kept_block(request.num_prompt_tokens)
++        return [
++            keep or start_block + i >= first for i, keep in enumerate(block_mask)
++        ]
++
++    def remove_skipped_blocks(
++        self,
++        request_id: str,
++        processed_computed_tokens: int,
++        num_prompt_tokens: int | None = None,
++    ) -> None:
++        if (
++            num_prompt_tokens is not None
++            and self.block_size != self.cache_hit_alignment_tokens
++            and self.retention_interval is not None
++        ):
++            # Output blocks about to leave the window: no state to resume at is
++            # kept there, so nothing will ever hit them.
++            blocks = self.req_to_blocks.get(request_id, ())
++            end = self.get_num_skipped_tokens(processed_computed_tokens)
++            start = max(
++                num_prompt_tokens // self.block_size + 1,
++                self._num_null_prefix_blocks.get(request_id, 0),
++            )
++            for i in range(start, min(end // self.block_size, len(blocks))):
++                block = blocks[i]
++                if block.ref_cnt == 1 and block.block_hash is not None:
++                    self.block_pool._maybe_evict_cached_block(block)
++        super().remove_skipped_blocks(
++            request_id, processed_computed_tokens, num_prompt_tokens
++        )
++
++    def cache_blocks(
++        self,
++        request: Request,
++        num_tokens: int,
++        retention_interval: int | None = None,
++        *,
++        replay_boundaries: Sequence[int],
++    ) -> None:
++        super().cache_blocks(
++            request,
++            num_tokens,
++            retention_interval=retention_interval,
++            replay_boundaries=replay_boundaries,
++        )
++        hash_block_size = self.block_pool.hash_block_size
++        if self.block_size == hash_block_size:
++            return
++        block_idx = (
++            get_reusable_prefix_length(
++                request.num_prompt_tokens,
++                num_hash_lookahead_tokens=self.block_pool.num_hash_lookahead_tokens,
++                alignment_tokens=hash_block_size,
++            )
++            // self.block_size
++        )
++        blocks = self.req_to_blocks[request.request_id]
++        if block_idx < len(blocks) and not blocks[block_idx].is_null:
++            FullAttentionManager._cache_partial_tail_block(self, request, num_tokens)
++
++    @classmethod
+     def reachable_block_mask(
+         cls,
+         start_block: int,
+@@ -1849,6 +2036,15 @@
+         return num_skipped_tokens
+ 
+ 
++# [pool] The lazy GDN commit (patches/gdn86/gdn_lazy.py) keeps per-token logs outside the KV pool and never writes the
++# per-draft-position state blocks. Worker-side widths (block-table rows, state index tensors) still use the config's
++# num_speculative_blocks; those extra columns are never dereferenced.
++_NO_STATE_SCRATCH = (
++    os.environ.get("QWEN4_GDN_NOSCRATCH") == "1"
++    and os.environ.get("QWEN4_GDN_LAZY") == "1"
++)
++
++
+ class MambaManager(SingleTypeKVCacheManager):
+     supports_fine_grained_hash_lookup: ClassVar[bool] = True
+     zeroes_new_blocks: ClassVar[bool] = False
+@@ -1890,9 +2086,8 @@
+         params = config.params
+         assert isinstance(params, MambaManager.Params)
+         if params.enable_prefix_caching:
+-            return (
+-                2 + params.num_speculative_blocks + params.num_prefill_checkpoint_blocks
+-            )
++            num_spec = 0 if _NO_STATE_SCRATCH else params.num_speculative_blocks  # [pool]
++            return 2 + num_spec + params.num_prefill_checkpoint_blocks
+         return 1 + params.num_speculative_blocks
+ 
+     @classmethod
+@@ -1929,7 +2124,11 @@
+             "Mamba prefix caching requires a group built with prefix caching"
+         )
+         self.prefix_caching = params.enable_prefix_caching
+-        self.num_speculative_blocks: int = params.num_speculative_blocks
++        self.num_speculative_blocks: int = (
++            0
++            if _NO_STATE_SCRATCH and params.enable_prefix_caching  # [pool]
++            else params.num_speculative_blocks
++        )
+         self.prefill_checkpoint_alignment = params.prefill_checkpoint_alignment
+         self.has_prefill_checkpoint_blocks = (
+             self.prefix_caching and params.num_prefill_checkpoint_blocks > 0
+@@ -1967,6 +2166,12 @@
+             self._tips: dict[BlockHash, BlockHash | None] = {}
+             self._req_hit: dict[str, BlockHash] = {}
+             self._req_tip: dict[str, tuple[int, BlockHash]] = {}
++        # Newest state of a request between `cache_blocks_on_free` and `free`.
++        self._released_tip: dict[str, BlockHash] = {}
++        # Earlier states of a running request, and per finished turn (keyed by
++        # its newest state) the ones it left behind.
++        self._req_older_tips: dict[str, list[BlockHash]] = {}
++        self._older_states: dict[BlockHash, list[BlockHash]] = {}
+ 
+     def add_local_computed_blocks(
+         self,
+@@ -2158,6 +2363,12 @@
+         super().remove_skipped_blocks(
+             request_id, processed_computed_tokens, num_prompt_tokens
+         )
++        if _STATE_PIN and self.prefix_caching:
++            for key in (
++                self._req_hit.get(request_id),
++                self._req_tip.get(request_id, (0, None))[1],
++            ):
++                self._refresh_resume_state(key)
+         if self.prefix_caching:
+             # `last_state_block_idx` refers to the block index allocated two steps ago.
+             # The block allocated in the previous step is used to copy Mamba states
+@@ -2177,6 +2388,30 @@
+                     self.block_pool.free_blocks([blocks[last_state_block_idx]])
+                     blocks[last_state_block_idx] = self._null_block
+ 
++    def _refresh_resume_state(self, key: BlockHash | None) -> None:
++        """qwen4-r7: move a cached, unreferenced state block to the end of the
++        eviction order.
++
++        A running request references all its attention blocks but not the state
++        at its prompt's end: that block is free from the first decode step on
++        and ages in the LRU. Once it is evicted the attention blocks cannot be
++        hit any more and the chat's next turn recomputes everything. Called
++        each time the request is scheduled and when it finishes, so the state
++        outlives the blocks it makes usable. It stays evictable and counts as
++        free, so admission and pool sizing are unchanged.
++        """
++        if key is None:
++            return
++        cached = self.block_pool.get_cached_block(key, [self.kv_cache_group_id])
++        if cached and cached[0].ref_cnt == 0:
++            queue = self.block_pool.free_block_queue
++            queue.remove(cached[0])
++            queue.append(cached[0])
++
++    def free(self, request_id: str) -> None:
++        super().free(request_id)
++        self._refresh_resume_state(self._released_tip.pop(request_id, None))
++
+     def _needs_internal_checkpoint(
+         self,
+         request_id: str,
+@@ -2483,6 +2718,7 @@
+             self._producer_partial_tail_reqs.pop(request_id, None)
+             self._req_hit.pop(request_id, None)
+             self._req_tip.pop(request_id, None)
++            self._req_older_tips.pop(request_id, None)
+             # An offer is only guaranteed to hold committed bytes until the end
+             # of the pass that made it. This request's blocks are going back to
+             # the pool now, so drop its not-yet-offered hand-offs rather than
+@@ -2597,13 +2833,18 @@
+                 )
+                 self._record_tip(request.request_id, blocks[idx])
+         if self.enable_caching:
++            tip = self._req_tip.get(request.request_id) if _STATE_PIN else None
+             self._deprioritize_superseded_state(request)
++            if tip is not None:
++                self._released_tip[request.request_id] = tip[1]
+ 
+     def _record_tip(self, request_id: str, block: KVCacheBlock) -> None:
+         if block.block_hash is None or block.block_hash_num_tokens is None:
+             return
+         prev = self._req_tip.get(request_id)
+         if prev is None or block.block_hash_num_tokens > prev[0]:
++            if _STATE_DROP_OLD and prev is not None:
++                self._req_older_tips.setdefault(request_id, []).append(prev[1])
+             self._req_tip[request_id] = (
+                 block.block_hash_num_tokens,
+                 get_block_hash(block.block_hash),
+@@ -2612,6 +2853,7 @@
+     def _deprioritize_superseded_state(self, request: Request) -> None:
+         hit_hash = self._req_hit.pop(request.request_id, None)
+         tip = self._req_tip.pop(request.request_id, None)
++        older = self._req_older_tips.pop(request.request_id, None)
+         if request.status not in (
+             RequestStatus.FINISHED_STOPPED,
+             RequestStatus.FINISHED_LENGTH_CAPPED,
+@@ -2639,6 +2881,13 @@
+         if tip_hash is None or tip_hash in (hit_hash, junction_hash):
+             return
+ 
++        # qwen4-r7: prompt-end states that the resumed turn's own output had
++        # already superseded; `tips` only tracks the newest state of a turn.
++        for old in self._older_states.pop(hit_hash, ()):
++            self._deprioritize_state(old)
++        if older:
++            self._older_states[tip_hash] = older
++
+         if hit_hash is None or hit_hash not in tips:
+             tips[tip_hash] = None
+         elif (prev := tips[hit_hash]) == _FALLBACK_TIP:
+@@ -2648,12 +2897,19 @@
+         else:
+             tips[hit_hash] = _FALLBACK_TIP
+             tips[tip_hash] = hit_hash
++            if _STATE_DROP_OLD and self.cache_hit_alignment_tokens < self.block_size:
++                # qwen4-r7: stock keeps the previous turn's state in the normal
++                # LRU order, ahead of other chats' live blocks. Let it go first
++                # under pressure; until then a retry of that turn still hits.
++                # Only with fine-grained hits: otherwise the drafter cannot
++                # resume at a state from decode (the new tip) and the next turn
++                # still needs the old one.
++                self._deprioritize_state(hit_hash)
+             if (
+                 prev is not None
+                 and tips.pop(prev, None) is not None
+-                and (stale := pool.get_cached_block(prev, gids))
+             ):
+-                pool.deprioritize_blocks(stale)
++                self._deprioritize_state(prev)
+ 
+         if len(tips) > pool.num_gpu_blocks:
+             self._tips = {
+@@ -2661,10 +2917,32 @@
+                 for h, v in tips.items()
+                 if pool.get_cached_block(h, gids) is not None
+             }
++            self._older_states = {
++                h: v
++                for h, v in self._older_states.items()
++                if pool.get_cached_block(h, gids) is not None
++            }
++
++    def _deprioritize_state(self, key: BlockHash) -> None:
++        """Evict a superseded state early, and with it the attention blocks
++        kept only to resume there: a resume inside a block copies it, so the
++        original stays behind. Blocks the chat still uses are referenced by
++        the finishing request and are left alone."""
++        pool = self.block_pool
++        stale = pool.get_cached_block(key, [self.kv_cache_group_id])
++        if not stale:
++            return
++        pool.deprioritize_blocks(stale)
++        num_tokens = stale[0].block_hash_num_tokens
++        if _STATE_DROP_OLD and num_tokens is not None and num_tokens % self.block_size:
++            for group_id in getattr(pool, "partial_tail_group_ids", ()):
++                if tail := pool.get_cached_block(key, [group_id]):
++                    pool.deprioritize_blocks(tail)
+ 
+     def reset_prefix_cache(self) -> None:
+         if self.prefix_caching:
+             self._tips.clear()
++            self._older_states.clear()
+             self._req_hit.clear()
+             self._req_tip.clear()
+ 

@@ -90,7 +90,21 @@
  
  def _fused_marlin_moe(
      hidden_states: torch.Tensor,
-@@ -164,6 +177,9 @@
+@@ -141,7 +154,12 @@
+         is_zp_float=False,
+     )
+     activation_input = intermediate_cache1.view(-1, w13_num_shards * N)
+-    if activation_func is None:
++    if _moefast is not None and _moefast.act_pf(
++        activation, activation_func, activation_config, expert_map, intermediate_cache2, activation_input,
++        expert_ids, w2, block_size_m
++    ):
++        pass  # [l2pf] same activation, and the routed experts' GEMM2 weights are on their way to L2
++    elif activation_func is None:
+         config = (
+             ApplyMoEActivationConfig()
+             if activation_config is None
+@@ -164,6 +182,9 @@
              expert_map=expert_map,
          )
  
@@ -100,7 +114,7 @@
      if output is None:
          output = intermediate_cache3
  
-@@ -309,14 +325,24 @@
+@@ -309,14 +330,24 @@
      for block_size_m in [8, 16, 32, 48, 64]:
          if M * topk / E / block_size_m < 0.9:
              break
@@ -131,7 +145,7 @@
  
      assert activation is not None
      moe_output = _fused_marlin_moe(
-@@ -859,6 +885,12 @@
+@@ -859,6 +890,12 @@
          topk_ids: torch.Tensor,
          expert_map: torch.Tensor | None,
      ) -> None:

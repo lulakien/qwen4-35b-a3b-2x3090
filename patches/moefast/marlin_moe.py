@@ -154,7 +154,12 @@ def _fused_marlin_moe(
         is_zp_float=False,
     )
     activation_input = intermediate_cache1.view(-1, w13_num_shards * N)
-    if activation_func is None:
+    if _moefast is not None and _moefast.act_pf(
+        activation, activation_func, activation_config, expert_map, intermediate_cache2, activation_input,
+        expert_ids, w2, block_size_m
+    ):
+        pass  # [l2pf] same activation, and the routed experts' GEMM2 weights are on their way to L2
+    elif activation_func is None:
         config = (
             ApplyMoEActivationConfig()
             if activation_config is None

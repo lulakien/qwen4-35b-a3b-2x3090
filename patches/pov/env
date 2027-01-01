@@ -12,3 +12,7 @@ QWEN4_POV_HCSP=1
 QWEN4_POV_HCSP_FRAC=0.54
 # prefill: routed top-k sum + shared-expert gate + add in one fp32 kernel
 QWEN4_POV_MOESUM=1
+# [pfcfg] last layer: the final hyper-connection mixer on each rank's own rows, then all-gather (agent profile; off by itself with MTP)
+QWEN4_POV_FINALMIX=1
+# [pfcfg] n-gram rows looked up and all-reduced ahead of the layer that uses them (bytes, one owner per row)
+QWEN4_POV_EARLY_PLE=1

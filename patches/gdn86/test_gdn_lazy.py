@@ -1,7 +1,7 @@
 """One-launch GDN decode step (gdn_lazy.py) vs main's three kernels (causal_conv1d_update + gdn86 update + gated rmsnorm):
 errors vs fp64 (and whether outputs / states are bitwise main's) over consecutive steps, then CUDA-graph us per layer.
 run: flock -s /tmp/qwen4-gpu.lock flock /tmp/qwen4-gpu1.lock ./run_gdn_test.sh /k/test_gdn_lazy.py"""
-import importlib.util, json, sys
+import importlib.util, json, sys, types
 import torch
 from vllm.model_executor.layers.mamba.ops.causal_conv1d import causal_conv1d_update
 from vllm.third_party.flash_linear_attention.ops import fused_gdn_decode_post_conv_mtp as T
@@ -45,6 +45,9 @@ def stock(W, I, S, C, idx, cu, acc, MM, bv=8):
     return out
 
 
+PF_LAYER = types.SimpleNamespace(out_proj=types.SimpleNamespace(weight=torch.zeros(2048, HV * V, dtype=torch.bfloat16, device=dev)))
+
+
 def lazy(W, I, S, C, idx, cu, acc, MM, ctl, log, bv=None, warps=None):
     bv, warps = bv or L.BV, warps or L.warps(MM)
     n, nreq = I["x"].shape[0], idx.shape[0]
@@ -53,7 +56,9 @@ def lazy(W, I, S, C, idx, cu, acc, MM, ctl, log, bv=None, warps=None):
     L._gdn_step_kernel[(V // bv, nreq, HV)](
         I["x"], I["b"], I["a"], W["A"], W["dt"], S, C, W["w"], I["z"], W["nw"], idx, cu, acc, ctl, log, out, ss,
         CNT, CNT[2048:], D, HV, HV, S.stride(0), C.stride(0), C.stride(1), W["w"].stride(0), HV * V, idx.stride(0),
-        MAXR, K ** -0.5, 1e-6, H=H, HV=HV, K=K, V=V, BV=bv, MM=MM, CAP=L.CAP, SIGMOID_GATE=False, num_warps=warps)
+        MAXR, K ** -0.5, 1e-6, H=H, HV=HV, K=K, V=V, BV=bv, MM=MM, CAP=L.CAP, SIGMOID_GATE=False, ONE=L.NOSCRATCH,
+        **(L._pf_args(PF_LAYER, MM) if hasattr(L, "_pf_args") else {}),  # [l2pf] as decode() passes them
+        num_warps=warps)
     return out
 
 

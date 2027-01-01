@@ -4,3 +4,5 @@ QWEN4_MOEFAST_FUSE=0
 QWEN4_MOEFAST_SUMADD=1
 # Marlin rows per expert segment at M >= 1024 (stock picks 64; 48 pads less, rounding-only change)
 QWEN4_MARLIN_PREFILL_BSM=48
+# [l2pf] activation between the two Marlin GEMMs preloads KB "from:count" of each routed expert's GEMM2 weight; empty = stock activation
+QWEN4_L2PF_ACT=0:128

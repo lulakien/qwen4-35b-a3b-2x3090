@@ -114,7 +114,7 @@
          self.disable_tp_for_ba_proj = self.maybe_disable_tp(self.quant_config)
          # Opt-in, for callers outside torch.compile (compiled callers would need a
          # custom op or Dynamo stream tracing; not validated). Plain cuBLAS ba GEMM only:
-@@ -940,6 +1023,16 @@
+@@ -940,6 +1023,18 @@
          )
          if self.speculative_config is not None:
              logger.info_once("GDN spec decode kernel: %s", self.gdn_decode_kernel)
@@ -127,11 +127,13 @@
 +                logger.info_once("GDN one-launch decode: QWEN4_GDN_LAZY=%s, ring of %d tokens", gdn_lazy.MODE, gdn_lazy.CAP)
 +            else:
 +                assert gdn_lazy.KERNEL_STATE is None, reason
++                # the cache manager has already dropped the blocks the stock kernels would write to
++                assert not gdn_lazy.NOSCRATCH or vllm_config.num_speculative_tokens == 0, f"QWEN4_GDN_NOSCRATCH: {reason}"
 +                logger.warning_once("GDN one-launch decode: off, %s", reason)
          # Cached-decode kernel (reuses the engine-level mamba_* flags). When
          # enabled, the paged GDN page grows to 5 tensors and the non-spec decode
          # branch decodes through fused_recurrent_gated_delta_rule_replayssm.
-@@ -1468,7 +1561,15 @@
+@@ -1468,7 +1563,15 @@
          # Part 1: Input Projection
          # ============================================================
          qkvz_in = hidden_states if qkvz_input is None else qkvz_input
@@ -148,7 +150,7 @@
              mixed_qkvz, _ = self.in_proj_qkvz(qkvz_in)
              ba, _ = self.in_proj_ba(hidden_states)
          else:
-@@ -1575,6 +1676,191 @@
+@@ -1575,6 +1678,191 @@
          # ============================================================
          return self._output_projection(core_attn_out, z)
  
@@ -340,16 +342,44 @@
      def forward_xpu(
          self,
          hidden_states: torch.Tensor,
-@@ -2055,6 +2341,8 @@
+@@ -2053,8 +2341,16 @@
+             mixed_qkv_spec = None
+             mixed_qkv_non_spec = mixed_qkv
  
++        # [gdnlazy] NOSCRATCH: the caller runs the verify rows of a mixed batch through the one-launch kernel
++        lz_mixed = gdn_lazy.NOSCRATCH and spec_sequence_masks is not None
++        if lz_mixed:
++            assert attn_metadata.num_prefills > 0 and self._lz_log is not None
++            mixed_qkv_spec = None
++
          # 1.1: Process the multi-query part
-         if spec_sequence_masks is not None:
+-        if spec_sequence_masks is not None:
++        if spec_sequence_masks is not None and not lz_mixed:
 +            # [gdnlazy] only batches with prefill rows may get here: the runner materialized the states for those
 +            assert gdn_lazy.STATE is None or attn_metadata.num_prefills > 0
              # spec_state_indices_tensor is always set when spec_sequence_masks is set
              assert spec_state_indices_tensor is not None
              mixed_qkv_spec = causal_conv1d_update(
-@@ -2773,6 +3061,15 @@
+@@ -2205,7 +2501,7 @@
+         # 2. Recurrent attention
+ 
+         # 2.1: Process the multi-query part
+-        if spec_sequence_masks is not None:
++        if spec_sequence_masks is not None and not lz_mixed:
+             core_attn_out_spec, last_recurrent_state = (
+                 fused_sigmoid_gating_delta_rule_update(
+                     A_log=self.A_log,
+@@ -2384,7 +2680,8 @@
+ 
+         # 3. Merge core attention output
+         if spec_sequence_masks is not None and core_attn_out_non_spec is not None:
+-            core_attn_out.index_copy_(0, spec_token_indx, core_attn_out_spec.squeeze(0))
++            if not lz_mixed:
++                core_attn_out.index_copy_(0, spec_token_indx, core_attn_out_spec.squeeze(0))
+             core_attn_out.index_copy_(
+                 0, non_spec_token_indx, core_attn_out_non_spec.squeeze(0)
+             )
+@@ -2773,6 +3070,15 @@
              if is_conv_state_dim_first()
              else self.kv_cache[0].transpose(-1, -2)
          )
@@ -365,6 +395,26 @@
          conv_weights = self.conv1d.weight.view(
              self.conv1d.weight.size(0), self.conv1d.weight.size(2)
          )
+@@ -2960,6 +3266,19 @@
+             output_gate[:num_actual_tokens],
+             core_attn_out[:num_actual_tokens],
+         )
++        if gdn_lazy.NOSCRATCH and attn_metadata.spec_sequence_masks is not None:
++            # [gdnlazy] verify rows next to prefill rows: same kernel (and norm) as in a pure verify batch
++            lz, idx, n = gdn_lazy.STATE, attn_metadata.spec_token_indx, attn_metadata.num_spec_decodes
++            assert lz.mixed_ctl is not None and lz.mixed_ctl.shape[1] == n
++            out = torch.empty((idx.shape[0], *core_attn_out.shape[1:]), dtype=core_attn_out.dtype, device=core_attn_out.device)
++            gdn_lazy.decode(
++                layer=self, mixed_qkv=mixed_qkv.index_select(0, idx), a=a.index_select(0, idx), b=b.index_select(0, idx),
++                state_indices=attn_metadata.spec_state_indices_tensor[:n],
++                cu_seqlens=attn_metadata.spec_query_start_loc[: n + 1],
++                num_accepted_tokens=attn_metadata.num_accepted_tokens[:n], conv_state=self.kv_cache[0],
++                state=self.kv_cache[1], output_gate=output_gate.index_select(0, idx), out=out, row_ctl=lz.mixed_ctl,
++            )
++            core_attn_out.index_copy_(0, idx, out)
+ 
+ 
+ @eager_break_during_capture
 --- a/vllm/v1/worker/mamba_utils.py
 +++ b/vllm/v1/worker/mamba_utils.py
 @@ -30,6 +30,9 @@
@@ -658,7 +708,7 @@
          if self.prefix_caching:
              # Seed the running state block from the resumed/prefilled position.
              # The column is in mamba blocks. cache_config.block_size is the
-@@ -193,6 +201,27 @@
+@@ -193,6 +201,31 @@
          assert ctx is not None
  
          replayssm = ctx.replayssm
@@ -678,7 +728,11 @@
 +            )
 +            lz_eager = not verify_only or bool(input_batch.is_prefilling_np.any())
 +            lz_force = not verify_only
-+            self._lz_lazy_step = not lz_eager
++            if gdn_lazy.NOSCRATCH:  # verify rows always use the log, whatever else is in the batch; `eager` is per row
++                lz_eager = lz_force = False
++                lz_rows = ~prefilling
++                assert bool((sched[lz_rows] <= self.vllm_config.num_speculative_tokens + 1).all() and (sched > 0).all())
++            self._lz_lazy_step = not lz_eager if not gdn_lazy.NOSCRATCH else bool((~input_batch.is_prefilling_np).any())
 +            lz_kwargs = dict(
 +                lz_ptr=self._lz.ctr, row_ctl_ptr=self._lz.row_ctl, lz_stride=self._lz.max_reqs,
 +                lz_force=int(lz_force), lz_eager=int(lz_eager), LAZY=True,
@@ -686,15 +740,27 @@
          # This decision kernel fast-exits per request when no block boundary is
          # crossed. Avoiding the launch would require a CPU sync under async
          # scheduling.
-@@ -209,6 +238,7 @@
+@@ -209,8 +242,19 @@
              num_reqs,
              BLOCK_SIZE=block,
              MAMBA_BLOCK_SIZE=ctx.block_size,
 +            **lz_kwargs,
          )
  
++        if self._lz is not None and gdn_lazy.NOSCRATCH:
++            self._lz.mixed_ctl = None
++            if input_batch.is_prefilling_np.any():
++                # prompt rows leave their state in the running block: log unused before and after this step
++                async_tensor_h2d(
++                    torch.from_numpy(input_batch.is_prefilling_np.astype(np.int32)), out=self._lz.row_ctl[3, :num_reqs]
++                )
++                if prefilling.any() and lz_rows.any():
++                    rows = async_tensor_h2d(torch.from_numpy(lz_rows.nonzero()[0]), device=self.device)
++                    self._lz.mixed_ctl = self._lz.row_ctl.index_select(1, rows)
          if replayssm is not None:
-@@ -224,6 +254,7 @@
+             replayssm.reset_new_slots(
+                 idx_mapping=input_batch.idx_mapping,
+@@ -224,6 +268,7 @@
              self._mamba_src_col_gpu,
              self._mamba_src_off_gpu,
              input_batch.idx_mapping,
@@ -702,7 +768,7 @@
          )
  
      def prepare_attn(
-@@ -382,8 +413,10 @@
+@@ -382,8 +427,10 @@
                      idx_mapping,
                      num_sampled,
                      self.num_accepted_tokens_gpu,
@@ -713,7 +779,7 @@
                  # Fill with single value.
                  _fill_num_accepted_kernel[(num_reqs,)](
                      idx_mapping,
-@@ -425,6 +458,16 @@
+@@ -425,6 +472,17 @@
              num_computed_tokens,
          )
  
@@ -723,6 +789,7 @@
 +            return {}
 +        lazy_step, self._lz_lazy_step = self._lz_lazy_step, False
 +        return dict(
++            row_eager_ptr=self._lz.row_ctl[3], PER_ROW=gdn_lazy.NOSCRATCH,
 +            lz_ptr=self._lz.ctr, lz_stride=self._lz.max_reqs, lz_lazy_step=int(lazy_step), LAZY=True,
 +            MM=self.vllm_config.num_speculative_tokens + 1, CAP=gdn_lazy.CAP,
 +        )
@@ -730,7 +797,7 @@
      def _publish_replayssm_trackers(
          self,
          idx_mapping: torch.Tensor,
-@@ -473,13 +516,30 @@
+@@ -473,13 +531,35 @@
      idx_mapping_ptr,  # [num_reqs] batch_idx -> req_state_idx (-1 to skip)
      num_sampled_ptr,  # [num_reqs]
      num_accepted_ptr,  # [max_num_reqs]
@@ -740,6 +807,8 @@
 +    LAZY: tl.constexpr = False,
 +    MM: tl.constexpr = 1,
 +    CAP: tl.constexpr = 1,
++    row_eager_ptr=None,  # per batch row, PER_ROW: eager rows left their state in the running block
++    PER_ROW: tl.constexpr = False,
  ):
      row = tl.program_id(0)
      req_state_idx = tl.load(idx_mapping_ptr + row)
@@ -752,7 +821,10 @@
 +    if LAZY:
 +        rep = tl.load(lz_ptr + req_state_idx)
 +        start = tl.load(lz_ptr + lz_stride + req_state_idx)
-+        if lz_lazy_step != 0:
++        lazy_row = lz_lazy_step != 0
++        if PER_ROW:
++            lazy_row = tl.load(row_eager_ptr + row) == 0
++        if lazy_row:
 +            rep, start = lazy_advance(rep, start, accepted, MM, CAP)
 +        else:
 +            rep = -1

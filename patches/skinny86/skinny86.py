@@ -16,6 +16,11 @@ import torch.nn.functional as F
 import triton
 import triton.language as tl
 
+try:
+    import l2pf as _PF  # [l2pf] L2 preload hints (QWEN4_L2PF)
+except ImportError:
+    _PF = None
+
 
 @triton.jit
 def _skinny_kernel(x_ptr, w_ptr, s_ptr, o_ptr, p_ptr, c_ptr, M, N, K, sxm, swn, som,
@@ -102,6 +107,8 @@ def skinny_gemm(x: torch.Tensor, w: torch.Tensor, cfg, fused: bool = True,
     With `scale` (fp32 [N]), `w` is int8 [N, K] and out = (x @ w^T) * scale."""
     bn, bk, sk, nw, ns = cfg
     m, k = x.shape
+    if _PF is not None and _PF.SPEC:
+        _PF.saw(w)
     n = w.shape[0]
     w8 = scale is not None
     out = torch.empty((m, n), dtype=x.dtype, device=x.device)

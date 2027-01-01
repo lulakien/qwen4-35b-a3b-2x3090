@@ -26,9 +26,15 @@ does not depend on the batch size either.
 Math = the stock chain (fp32 accumulation; bf16 roundings at the same points); only the fp32 summation order of
 the down GEMV differs from the unfused skinny86 / w8 kernels (different split-K).
 """
+import os
+import sys
+
 import torch
 import triton
 import triton.language as tl
+
+sys.path.insert(0, os.environ.get("QWEN4_SKINNY86_DIR", "/skinny86"))
+from l2pf import pf_role  # noqa: E402
 
 MAX_M = 16
 
@@ -95,7 +101,7 @@ def _down_role(pid, x_ptr, sxm, wd_ptr, sd_ptr, part_ptr, cnt_ptr, low_ptr, inj_
 @triton.jit
 def _up_role(pid, xn_ptr, sxn, low_ptr, wu_ptr, su_ptr, out_ptr, cnt_ptr, M,
              H: tl.constexpr, R: tl.constexpr, BH: tl.constexpr, WAIT: tl.constexpr, NT: tl.constexpr,
-             G2: tl.constexpr):
+             G2: tl.constexpr, pf0, pfn0, pf1, pfn1, PF: tl.constexpr, PFL: tl.constexpr):
     rr = tl.arange(0, R)
     rm = tl.arange(0, 16)
     m_mask = rm[:, None] < M
@@ -133,14 +139,20 @@ def _up_role(pid, xn_ptr, sxn, low_ptr, wu_ptr, su_ptr, out_ptr, cnt_ptr, M,
     mix += tl.sigmoid((g * s3[None, :]).to(tl.bfloat16).to(tl.float32)) * x3.to(tl.float32)
     mix /= 4
     tl.store(out_ptr + rm[:, None] * H + cb[None, :], mix.to(tl.bfloat16), mask=m_mask)
+    if PF == 1:  # [l2pf] preload the next GEMV's weights now that this CTA is done with its own
+        pf_role(pid, G2, pf0, pfn0, PFL)
+        pf_role(pid, G2, pf1, pfn1, PFL)
 
 
 @triton.jit(do_not_specialize=["M"])
 def _hc_mix_kernel(x_ptr, sxm, wd_ptr, sd_ptr, part_ptr, cnt_ptr, low_ptr, inj_ptr, wu_ptr, su_ptr, out_ptr, M,
                    K: tl.constexpr, N_W: tl.constexpr, R: tl.constexpr, NI: tl.constexpr, HC: tl.constexpr,
                    H: tl.constexpr, BN: tl.constexpr, BK: tl.constexpr, SPLIT: tl.constexpr, NP: tl.constexpr,
-                   BH: tl.constexpr, MODE: tl.constexpr):
-    """MODE 0: one launch (down CTAs first, then up CTAs that wait for every down tile). MODE 1 / 2: down / up
+                   BH: tl.constexpr, MODE: tl.constexpr,
+                   pf0=None, pfn0=0, pf1=None, pfn1=0, PF: tl.constexpr = 0, PFL: tl.constexpr = 256):
+    """PF (QWEN4_L2PF gate:MB): preload [pf0, +pfn0) and [pf1, +pfn1) into L2 from 1 = the up CTAs' tail,
+    2 = the down CTAs' tail, 3 = 32 extra CTAs (after the up CTAs).
+    MODE 0: one launch (down CTAs first, then up CTAs that wait for every down tile). MODE 1 / 2: down / up
     roles as two launches (no in-kernel wait)."""
     NT: tl.constexpr = NP // BN
     G1: tl.constexpr = NT * SPLIT
@@ -149,14 +161,29 @@ def _hc_mix_kernel(x_ptr, sxm, wd_ptr, sd_ptr, part_ptr, cnt_ptr, low_ptr, inj_p
     if MODE == 1:
         _down_role(pid, x_ptr, sxm, wd_ptr, sd_ptr, part_ptr, cnt_ptr, low_ptr, inj_ptr, M,
                    K, N_W, R, NI, HC, BN, BK, SPLIT, NP, False)
+        if PF == 2:
+            pf_role(pid, G1, pf0, pfn0, PFL)
+            pf_role(pid, G1, pf1, pfn1, PFL)
     elif MODE == 2:
-        _up_role(pid, x_ptr, sxm, low_ptr, wu_ptr, su_ptr, out_ptr, cnt_ptr, M, H, R, BH, False, NT, G2)
+        _up_role(pid, x_ptr, sxm, low_ptr, wu_ptr, su_ptr, out_ptr, cnt_ptr, M, H, R, BH, False, NT, G2,
+                 pf0, pfn0, pf1, pfn1, PF, PFL)
     else:
         if pid < G1:
             _down_role(pid, x_ptr, sxm, wd_ptr, sd_ptr, part_ptr, cnt_ptr, low_ptr, inj_ptr, M,
                        K, N_W, R, NI, HC, BN, BK, SPLIT, NP, True)
+            if PF == 2:
+                pf_role(pid, G1, pf0, pfn0, PFL)
+                pf_role(pid, G1, pf1, pfn1, PFL)
+        elif PF == 3:
+            if pid < G1 + G2:
+                _up_role(pid - G1, x_ptr, sxm, low_ptr, wu_ptr, su_ptr, out_ptr, cnt_ptr, M, H, R, BH, True, NT, G2,
+                         pf0, pfn0, pf1, pfn1, 0, PFL)
+            else:
+                pf_role(pid - G1 - G2, 32, pf0, pfn0, PFL)
+                pf_role(pid - G1 - G2, 32, pf1, pfn1, PFL)
         else:
-            _up_role(pid - G1, x_ptr, sxm, low_ptr, wu_ptr, su_ptr, out_ptr, cnt_ptr, M, H, R, BH, True, NT, G2)
+            _up_role(pid - G1, x_ptr, sxm, low_ptr, wu_ptr, su_ptr, out_ptr, cnt_ptr, M, H, R, BH, True, NT, G2,
+                     pf0, pfn0, pf1, pfn1, PF, PFL)
 
 
 # ---- host side --------------------------------------------------------------------------------------------------
@@ -197,10 +224,11 @@ def supported(xn: torch.Tensor, wd: torch.Tensor, wu: torch.Tensor, hc_count: in
 
 
 def hc_mix(xn: torch.Tensor, wd: torch.Tensor, sd: torch.Tensor, wu: torch.Tensor, su: torch.Tensor,
-           hc_count: int, rank: int, n_inj: int, cfg=None, mode: int | None = None):
+           hc_count: int, rank: int, n_inj: int, cfg=None, mode: int | None = None, pf=None, pf_mode: int = 1,
+           pf_lines: int = 256):
     """xn [M, HC*H] bf16 (normalized multi-stream state); wd int8 [>= rank + n_inj, HC*H] (+ fp32 scale sd [N]);
     wu int8 [HC*H, rank] (+ fp32 scale su). Returns (block_input [M, H] bf16, injection [M, n_inj] bf16 or None).
-    Call supported() first."""
+    Call supported() first. pf: up to two int8 1-D tensors to preload into L2 (the next GEMVs' weights)."""
     m, k = xn.shape
     bn, bk, split, bh, nw, ns, md = cfg or CFG
     if mode is not None:
@@ -218,8 +246,12 @@ def hc_mix(xn: torch.Tensor, wd: torch.Tensor, sd: torch.Tensor, wu: torch.Tenso
     args = (xn, xn.stride(0), wd, sd, part, cnt, low, inj, wu, su, out, m)
     kw = dict(K=k, N_W=wd.shape[0], R=rank, NI=n_inj, HC=hc_count, H=h, BN=bn, BK=bk, SPLIT=split, NP=np_, BH=bh,
               num_warps=nw, num_stages=ns)
+    if pf:
+        p0, p1 = pf[0], pf[1] if len(pf) > 1 else pf[0][:0]
+        kw.update(pf0=p0, pfn0=p0.numel(), pf1=p1, pfn1=p1.numel(), PF=pf_mode, PFL=pf_lines)
     if md == 0:
-        LAST[:] = [_hc_mix_kernel[(g1 + g2,)](*args, MODE=0, **kw)]
+        grid = (g1 + g2 + (32 if pf and pf_mode == 3 else 0),)
+        LAST[:] = [_hc_mix_kernel[grid](*args, MODE=0, **kw)]
     else:
         LAST[:] = [_hc_mix_kernel[(g1,)](*args, MODE=1, **kw), _hc_mix_kernel[(g2,)](*args, MODE=2, **kw)]
     return out, (inj if n_inj > 0 else None)

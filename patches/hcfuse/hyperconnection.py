@@ -77,6 +77,15 @@ if (
 # order is fixed, so CUDA-graph capture bakes the right addresses.
 _HC_PREFETCH = __import__("os").environ.get("QWEN4_HC_PREFETCH", "0") == "1"
 _HC_PF_LAST: list = [None]
+# [l2pf] QWEN4_L2PF gate:MB: the fused mix before a MoE block preloads the router gate's weight into L2 (l2pf.py);
+# QWEN4_L2PF_MIX_MODE = hcfuse's PF (1 up tail, 2 down tail, 3 extra CTAs)
+if _HCFUSE is not None:
+    import l2pf as _PF  # noqa: E402
+
+    _PF_MIX = "gate" in _PF.SPEC
+    _PF_MIX_MODE = int(__import__("os").environ.get("QWEN4_L2PF_MIX_MODE", "1"))
+else:
+    _PF, _PF_MIX, _PF_MIX_MODE = None, 0, 1
 
 
 def _hc_prefetch_next(mod, wd: torch.Tensor, wu: torch.Tensor) -> None:
@@ -245,8 +254,12 @@ class GatedResidual(nn.Module):
         ):
             return None
         res = _HCFUSE.hc_mix(
-            xn, down.weight, sd, up.weight, su, self.hc_count, self.hc_lowrank, n_inj
+            xn, down.weight, sd, up.weight, su, self.hc_count, self.hc_lowrank, n_inj,
+            pf=[w] if _PF_MIX and (w := _PF.hint(self)) is not None else None,
+            pf_mode=_PF_MIX_MODE,
         )
+        if _PF_MIX:  # [l2pf] learn which tagged GEMV follows this mix (none after a final mixer)
+            _PF.expect(self if self.use_combine else None)
         _hc_prefetch_next(self, down.weight, up.weight)
         return res
 

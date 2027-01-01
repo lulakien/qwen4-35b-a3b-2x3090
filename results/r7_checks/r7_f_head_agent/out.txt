@@ -1,0 +1,25 @@
+recorded results/r7_f_head_agent/ml_ref.json
+p0 {'tokens': 16408, 'mean_abs_dlogprob': 0.0066, 'max': 1.0668, 'nll_ref': 0.1536, 'nll': 0.1532}
+p1 {'tokens': 14227, 'mean_abs_dlogprob': 0.0074, 'max': 1.5625, 'nll_ref': 0.1672, 'nll': 0.1673}
+p2 {'tokens': 12268, 'mean_abs_dlogprob': 0.0084, 'max': 0.9822, 'nll_ref': 0.1896, 'nll': 0.1891}
+p3 {'tokens': 9927, 'mean_abs_dlogprob': 0.0087, 'max': 0.7045, 'nll_ref': 0.1918, 'nll': 0.1922}
+wall 7.03 s for 52830 prompt tokens; decode requests finished 3
+alone  greedy                200 tokens ok
+alone  server defaults       200 tokens ok
+alone  temperature 0.3       200 tokens ok
+alone  min_p                 200 tokens ok
+alone  greedy min_tokens     200 tokens ok
+alone  tools auto             26 tokens ok
+alone  logprobs              200 tokens ok
+alone  presence              200 tokens ok
+alone  repetition            200 tokens ok
+alone  logit_bias            200 tokens ok
+alone  json schema            21 tokens ok
+alone  tool required          26 tokens ok
+alone  no top_k              200 tokens ok
+alone  top_k 50              200 tokens ok
+covered only, 4 streams: 8090 tokens
+covered only, 8 streams: 8104 tokens
+42 mixed requests done; PASS (now check WRONG ROWS 0 in the server log)
+[headscreen check] calls {'screened': 1645, 'full head': 755, 'rows': 37963} WRONG ROWS 0 most survivors 3847
+[headscreen check] calls {'screened': 1645, 'full head': 755, 'rows': 37963} WRONG ROWS 0 most survivors 9075

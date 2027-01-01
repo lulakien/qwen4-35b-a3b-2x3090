@@ -119,6 +119,7 @@ logger = __import__("logging").getLogger(__name__)
 _POV = os.environ.get("QWEN4_PREFILL_OVERLAP", "0") == "1"
 _POV_MIN_TOKENS = int(os.environ.get("QWEN4_POV_MIN_TOKENS", "1024"))
 _LMHEAD_PIPE = [tuple(int(x) for x in p.split("+")) for p in os.environ.get("QWEN4_LMHEAD_PIPE", "").split("/") if p]
+_HEADSCREEN = int(os.environ.get("QWEN4_HEADSCREEN", "0"))  # [headscreen] 1 = on
 _POV_SPLITS = max(2, int(os.environ.get("QWEN4_POV_SPLITS", "2")))
 _POV_LAYERS: dict[str, nn.Module] = {}
 # [pov-pipe] Cross-layer pipelining (QWEN4_POV_PIPE=1): the tail also runs the next layer's attention
@@ -168,6 +169,40 @@ _POV_HCSP_STREAM = os.environ.get("QWEN4_POV_HCSP_STREAM", "0") == "1"
 _POV_HCSP_MID = os.environ.get("QWEN4_POV_HCSP_MID", "1") == "1"  # debugging: 0 = no mix between the Marlin GEMMs
 _POV_HCSP_SIDE = os.environ.get("QWEN4_POV_HCSP_SIDE", "1") == "1"  # debugging: 0 = no HC-stream mix at QSA either
 _POV_SP_JOBS: list = []
+# [pfcfg] QWEN4_POV_FINALMIX=1 (needs QWEN4_POV_HCSP): the final hyper-connection mixer runs on each rank's own rows too
+# (reduce-scatter -> mix -> all-gather of the single mixed stream) instead of gathering the 4 residual streams first.
+# Off by itself when something needs the gathered streams (the MTP drafter's hidden buffer: general profile).
+_POV_FINALMIX = _POV_HCSP and os.environ.get("QWEN4_POV_FINALMIX", "0") == "1"
+_POV_FINAL: dict = {"mixer": None, "x": None}
+# [pfcfg] QWEN4_POV_EARLY_PLE=1: the n-gram rows are looked up while the token embedding's all-reduce is on the wire,
+# and their own all-reduce starts right after it instead of when the PLE layer needs them.
+_POV_EARLY_PLE = _POV and os.environ.get("QWEN4_POV_EARLY_PLE", "0") == "1"
+
+
+def _ple_early_reduce(embedding: nn.Module, n: int) -> None:
+    """[pfcfg] Start the all-reduce of the prefetched n-gram rows (one owner per row, FP8 bytes) now, ordered after the
+    lookup on its own stream; the PLE layer's _reduce_etp_embeddings() then only finishes it. Same bytes either way."""
+    embedding.__dict__.pop("_reduce_etp_embeddings", None)
+    ce = _pov_ce()
+    buf, st = embedding._prefetch_buffer, embedding._prefetch_stream
+    if ce is None or buf is None or st is None or embedding.tp_size != 2 or embedding.etp_data_parallel_size != 1:
+        return
+    if buf.dtype not in (torch.float8_e4m3fn, torch.float8_e5m2) or not embedding.reduce_results:
+        return
+    src = buf[:n].view(torch.int8)
+    if not ce.eligible(src):
+        return
+    with torch.cuda.stream(st):
+        handle = ce.start(src)
+    handle[0].record_stream(torch.cuda.current_stream())  # allocated on the lookup stream, read on this one
+
+    def finish(embeddings: torch.Tensor) -> torch.Tensor:
+        embedding.__dict__.pop("_reduce_etp_embeddings", None)
+        if embeddings.data_ptr() != src.data_ptr() or embeddings.numel() != src.numel():
+            raise RuntimeError("early PLE all-reduce does not match the rows the PLE layer asked for")
+        return ce.finish(handle).view(embeddings.shape).view(embeddings.dtype)
+
+    embedding.__dict__["_reduce_etp_embeddings"] = finish
 
 
 def _sp_poll() -> None:
@@ -261,7 +296,8 @@ def _sp_hc(hc, hs: torch.Tensor, inj: torch.Tensor, rs, ce, rows, last: bool, ou
                 # part 0 may have dequantized them on the HC stream (QSA); usually already waited for by _sp_take
                 torch.cuda.current_stream().wait_stream(_sp_stream(hs.device))
             if weights is None:
-                weights = (_sp_weight(hc.input_mix_weight_down_block_inject), _sp_weight(hc.input_mix_weight_up))
+                down_proj = hc.input_mix_weight_down_block_inject if hc.use_combine else hc.input_mix_weight_down
+                weights = (_sp_weight(down_proj), _sp_weight(hc.input_mix_weight_up))
             if not last:
                 hc.__dict__["_sp_w"] = weights
             if weights[0] is None or weights[1] is None:
@@ -276,7 +312,10 @@ def _sp_hc(hc, hs: torch.Tensor, inj: torch.Tensor, rs, ce, rows, last: bool, ou
                 hs, part, got, inj, hc.hc_norm.weight, hc.config.rms_norm_eps, hc.hc_count
             )
             down = hcsp_ops.mm_rows(xn, weights[0])
-            lowrank, inj2, _ = down.split([hc.hc_lowrank, hc.hc_count, hc.pad_size], dim=-1)
+            if hc.use_combine:
+                lowrank, inj2, _ = down.split([hc.hc_lowrank, hc.hc_count, hc.pad_size], dim=-1)
+            else:  # [pfcfg] final mixer: no injection
+                lowrank, inj2 = down, None
             hcsp_ops.up_gate_mix(hc_ops.hc_silu(lowrank, hc.hc_count), xn, weights[1], mine)
         else:
             hs2, xn = hc_ops.hc_combine_norm(
@@ -386,6 +425,18 @@ def _sp_tail(layer: nn.Module, layer_name: str, sp: dict, attn_partial: torch.Te
             m_i = _sp_mlp(layer, _sp_take(sp, "mlp", i, ce))
             _sp_mix(nxt.attn_hyper_connection, sp, nsp, "bi", i, m_i, ce, nsp["x"][a:b])
         return _sp_next_attn(nxt, nsp, n, attn_partial, bounds, ce)
+    if _POV_FINAL["mixer"] is not None:
+        # [pfcfg] last layer: the final mixer on the own rows, like any other mix; Qwen4ExpModel.forward takes "x"
+        nsp = _sp_new(sp["rows"], n, attn_partial)
+        torch.cuda.current_stream().wait_stream(_sp_stream(attn_partial.device))  # nsp["x"] is a recycled HC-stream block
+        for i, (a, b) in enumerate(bounds):
+            m_i = _sp_mlp(layer, _sp_take(sp, "mlp", i, ce))
+            _sp_mix(_POV_FINAL["mixer"], sp, nsp, "bi", i, m_i, ce, nsp["x"][a:b])
+        for i in range(len(bounds)):
+            _sp_take(nsp, "bi", i, ce)
+        torch.cuda.current_stream().wait_stream(ce.send_stream)  # the last all-gather's D2H copies
+        _POV_FINAL["x"] = nsp["x"]
+        return attn_partial, attn_partial, attn_partial  # placeholders
     # last pipelined layer: gather the residual streams while the MoE runs, then return whole tensors
     _sp_poll()
     width = sp["hs"][0].shape[1]
@@ -1413,6 +1464,18 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
         ngram_context: torch.Tensor | None = None,
         deepstack_input_embeds: IntermediateTensors | None = None,
     ) -> torch.Tensor | IntermediateTensors:
+        early = None
+        if (
+            _POV_EARLY_PLE and positions.shape[-1] >= _POV_MIN_TOKENS and input_ids is not None
+            and query_start_loc is not None and ngram_context is not None and not self.use_hc_sequence_parallel
+            and self.end_layer - self.start_layer > 1 and not torch.cuda.is_current_stream_capturing()
+        ):
+            early = self.layers[self.start_layer + 1]
+            emb = None if early.ple is None else early.ple.ple_embedding.ngram_embedding
+            if emb is None or not emb.supports_prefetch or not hasattr(emb, "_prefetch_buffer"):
+                early = None
+            else:
+                self._start_layer_ple_prefetch(early, input_ids, query_start_loc, ngram_context)
         if get_pp_group().is_first_rank:
             if inputs_embeds is not None:
                 hidden_states = inputs_embeds
@@ -1434,6 +1497,8 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
             # Expand only the local token rows when SP is enabled. cat hits a
             # vectorized copy path; repeat lowers to a slow broadcast copy.
             hidden_states = torch.cat([hidden_states] * self.config.hc_count, dim=-1)
+            if early is not None:
+                _ple_early_reduce(early.ple.ple_embedding.ngram_embedding, input_ids.reshape(-1).shape[0])
         else:
             if intermediate_tensors is None:
                 raise ValueError("pipeline stage requires intermediate tensors")
@@ -1458,11 +1523,18 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
         _POV_SP_JOBS.clear()
         _POV_QSA_PRE.clear()
         _POV_STATE["active"] = _POV_PIPE and deepstack_input_embeds is None
+        _POV_FINAL["x"] = None
+        _POV_FINAL["mixer"] = (
+            self.hyper_connection_mixer
+            if _POV_FINALMIX and self._mtp_hidden_buffer is None and deepstack_input_embeds is None
+            and type(self.hyper_connection_mixer).__name__ == "GatedResidual"
+            else None
+        )
         for layer_idx, layer in islice(
             enumerate(self.layers), self.start_layer, self.end_layer
         ):
             last_layer = layer
-            if layer_idx + 1 < self.end_layer:
+            if layer_idx + 1 < self.end_layer and self.layers[layer_idx + 1] is not early:
                 self._start_layer_ple_prefetch(
                     self.layers[layer_idx + 1],
                     input_ids,
@@ -1522,9 +1594,13 @@ class Qwen4ExpModel(nn.Module, EagleModelMixin):  # [t2w-dflash-taps]
         # the sampled single stream and the materialized multi-stream state.
         final_mixer = self.hyper_connection_mixer
         assert final_mixer is not None
-        multi_hidden, sample_hidden_states, _ = final_mixer.combine_and_mix(
-            hidden_states, block_output, injection
-        )
+        if _POV_FINAL["x"] is not None:  # [pfcfg] the last layer's tail mixed it already, row-sharded
+            multi_hidden, sample_hidden_states = None, _POV_FINAL["x"]
+            _POV_FINAL["x"] = None
+        else:
+            multi_hidden, sample_hidden_states, _ = final_mixer.combine_and_mix(
+                hidden_states, block_output, injection
+            )
         if self.use_hc_sequence_parallel:
             if self._mtp_hidden_buffer is not None:
                 # Gather LM-head and MTP states together when both are needed.
@@ -1820,10 +1896,29 @@ class Qwen4ExpForCausalLM(
         )
 
     def compute_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
-        logits = self._lmpipe_logits(hidden_states)
+        logits = self._screen_logits(hidden_states) if _HEADSCREEN else None  # [headscreen]
+        if logits is None:
+            logits = self._lmpipe_logits(hidden_states)
         if logits is not None:
             return logits
         return self.logits_processor(self.lm_head, hidden_states)
+
+    # [headscreen] QWEN4_HEADSCREEN=1 (headscreen overlay env, 0 = off): an int8 copy of the target lm_head and a proven
+    # error bound find the tokens that can be among the best ones, only those are scored from the bf16 rows, and the returned
+    # logits are -inf elsewhere. Used only while every request of the batch is covered (headscreen.py: _covered_k).
+    def _screen_logits(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
+        hs = self.__dict__.get("_headscreen")
+        if hs is None:
+            sys.path.insert(0, "/headscreen")
+            from headscreen import Head
+
+            lp, head = self.logits_processor, self.lm_head
+            assert (type(lp).forward is LogitsProcessor.forward and lp.soft_cap is None and lp.scale == 1.0
+                    and not lp.logits_as_input and getattr(head, "bias", None) is None
+                    and type(head.quant_method).__name__ in ("UnquantizedEmbeddingMethod", "UnquantizedLinearMethod"))
+            hs = self.__dict__["_headscreen"] = Head(head.weight, lp.org_vocab_size)
+            logger.warning("headscreen: int8 copy of %s, %.0f MiB", tuple(head.weight.shape), hs.screen.bytes() / 2**20)
+        return hs.logits(hidden_states)
 
     # [lmpipe] QWEN4_LMHEAD_PIPE="rows+rows+.../rows+..." (pov env, empty = off): the target lm_head as a few vocabulary
     # slices (each plan adds up to the shard's rows; the first plan is for <= 4 logit rows, the last for more) whose TP2

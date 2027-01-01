@@ -34,6 +34,12 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+try:
+    sys.path.insert(0, os.environ.get("QWEN4_SKINNY86_DIR", "/skinny86"))
+    import l2pf as _l2pf
+except ImportError:
+    _l2pf = None
+
 ENABLED = os.environ.get("QWEN4_MOEFAST", "0") == "1"
 DET_ALIGN_LARGE = os.environ.get("QWEN4_MOEFAST_DETALIGN", "1") == "1"
 FUSE_GEMV = os.environ.get("QWEN4_MOEFAST_FUSE", "1") == "1"  # 0: always stock gate GEMM + routing kernel
@@ -461,6 +467,8 @@ def runner_route(runner, hidden_states: torch.Tensor):
     if is_forward_context_available() and get_forward_context().dp_metadata is not None:
         return None
     pad = get_moe_padding_mask(M)
+    if _l2pf is not None:
+        _l2pf.tag(runner.gate.weight, "gate")  # [l2pf] the HC mix before this MoE may preload it
     tiles = st["tiles"][M]
     if tiles is not None:
         w, ids, al = route(hidden_states, runner.gate.weight, None, st["top_k"], st["renorm"], pad, tiles)
@@ -526,3 +534,67 @@ def sumadd_finish(shared: torch.Tensor, routed: torch.Tensor) -> torch.Tensor:
     if shared.dtype == torch.bfloat16 and shared.is_contiguous() and shared.shape == routed.shape:
         return moe_sum_add(rows, shared)
     return shared + torch.sum(rows, dim=1).to(shared.dtype)
+
+
+# ---- [l2pf] GEMM2 weights preloaded from the activation between the two Marlin GEMMs ---------------------------------
+@triton.jit(do_not_specialize=["rows", "nblk"])
+def _act_mul_pf_kernel(x_ptr, o_ptr, rows, ids_ptr, nblk, w2_ptr, N: tl.constexpr, NP: tl.constexpr, ESZ: tl.constexpr,
+                       LO: tl.constexpr, CNT: tl.constexpr, PROGS: tl.constexpr, BL: tl.constexpr):
+    """o = bf16(silu(x[:, :N])) * x[:, N:] exactly as vllm::act_and_mul_kernel rounds it. Every CTA also issues L2
+    prefetches for its share of bytes [LO, LO + CNT) of each routed expert's packed GEMM2 weight (ids: the alignment's
+    expert list, -1 = tail). A hint only: nothing is read from those lines here."""
+    pid = tl.program_id(0)
+    if CNT > 0:
+        ids = tl.load(ids_ptr + tl.arange(0, BL), mask=tl.arange(0, BL) < nblk, other=-1)
+        L: tl.constexpr = CNT // 128
+        PER: tl.constexpr = L // PROGS  # lines of each expert per CTA
+        off = (LO + (pid + tl.arange(0, PER) * PROGS) * 128).to(tl.int64)
+        ok = ids >= 0
+        # tail entries point at the first routed expert's line again (always valid: block 0 is never -1)
+        e = tl.where(ok, ids, tl.load(ids_ptr)).to(tl.int64)
+        a = w2_ptr + e[:, None] * ESZ + off[None, :]
+        tl.inline_asm_elementwise("prefetch.global.L2 [$1]; mov.b32 $0, 0;", "=r,l", [a], dtype=tl.int32,
+                                  is_pure=False, pack=1)
+    R: tl.constexpr = 4
+    n = tl.arange(0, N)
+    for r0 in range(pid * R, rows, PROGS * R):
+        r = r0 + tl.arange(0, R)
+        m = r[:, None] < rows
+        g = tl.load(x_ptr + r[:, None] * NP + n[None, :], mask=m, other=0.0).to(tl.float32)
+        u = tl.load(x_ptr + r[:, None] * NP + N + n[None, :], mask=m, other=0.0).to(tl.float32)
+        s = (g / (1.0 + tl.exp(-g))).to(tl.bfloat16).to(tl.float32)
+        tl.store(o_ptr + r[:, None] * N + n[None, :], (s * u).to(tl.bfloat16), mask=m)
+
+
+def act_mul_pf(x: torch.Tensor, out: torch.Tensor, expert_ids: torch.Tensor, w2: torch.Tensor, lo: int, cnt: int,
+               progs: int = 32) -> None:
+    rows, n2 = x.shape
+    n = n2 // 2
+    esz = w2[0].numel() * w2.element_size()
+    assert x.is_contiguous() and out.is_contiguous() and w2.is_contiguous() and n & (n - 1) == 0
+    per = min(cnt, esz - lo) // (128 * progs)  # lines per expert and CTA, a power of two
+    cnt = (1 << (per.bit_length() - 1)) * 128 * progs if per else 0
+    nb = min(expert_ids.numel(), rows)
+    _act_mul_pf_kernel[(progs,)](x, out, rows, expert_ids, nb, w2.view(-1).view(torch.int8), N=n, NP=n2, ESZ=esz, LO=lo,
+                                 CNT=cnt, PROGS=progs, BL=max(8, triton.next_power_of_2(nb)), num_warps=4)
+
+
+# QWEN4_L2PF_ACT="from:count" in KB of each routed expert's GEMM2 weight; "0:0" = the Triton activation without the
+# preload; empty = stock activation.
+_ACT = tuple(int(v) for v in os.environ.get("QWEN4_L2PF_ACT", "").split(":") if v.strip())
+_ACT_MAXTOK = int(os.environ.get("QWEN4_L2PF_ACT_MAXTOK", "4"))  # no gain at 8 tokens, slower at 12+
+_ACT_PROGS = int(os.environ.get("QWEN4_L2PF_ACT_CTAS", "32"))
+
+
+def act_pf(activation, func, config, expert_map, out, x, expert_ids, w2, block_size: int) -> bool:
+    if not _ACT or x.shape[0] > _ACT_MAXTOK * 8 or expert_map is not None or func is not None or block_size != 8:
+        return False
+    if activation.name != "SILU" or x.dtype != torch.bfloat16:
+        return False
+    if config is not None and (config.clamp_limit is not None or config.alpha != 1.0 or config.beta != 0.0
+                               or config.activation_situ_beta is not None):
+        return False
+    if _l2pf is not None:
+        _l2pf.once("GEMM2 experts preloaded by the MoE activation")
+    act_mul_pf(x, out, expert_ids, w2, _ACT[0] << 10, _ACT[1] << 10, _ACT_PROGS)
+    return True

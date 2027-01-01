@@ -1032,6 +1032,8 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
                 logger.info_once("GDN one-launch decode: QWEN4_GDN_LAZY=%s, ring of %d tokens", gdn_lazy.MODE, gdn_lazy.CAP)
             else:
                 assert gdn_lazy.KERNEL_STATE is None, reason
+                # the cache manager has already dropped the blocks the stock kernels would write to
+                assert not gdn_lazy.NOSCRATCH or vllm_config.num_speculative_tokens == 0, f"QWEN4_GDN_NOSCRATCH: {reason}"
                 logger.warning_once("GDN one-launch decode: off, %s", reason)
         # Cached-decode kernel (reuses the engine-level mamba_* flags). When
         # enabled, the paged GDN page grows to 5 tensors and the non-spec decode
@@ -2339,8 +2341,14 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             mixed_qkv_spec = None
             mixed_qkv_non_spec = mixed_qkv
 
+        # [gdnlazy] NOSCRATCH: the caller runs the verify rows of a mixed batch through the one-launch kernel
+        lz_mixed = gdn_lazy.NOSCRATCH and spec_sequence_masks is not None
+        if lz_mixed:
+            assert attn_metadata.num_prefills > 0 and self._lz_log is not None
+            mixed_qkv_spec = None
+
         # 1.1: Process the multi-query part
-        if spec_sequence_masks is not None:
+        if spec_sequence_masks is not None and not lz_mixed:
             # [gdnlazy] only batches with prefill rows may get here: the runner materialized the states for those
             assert gdn_lazy.STATE is None or attn_metadata.num_prefills > 0
             # spec_state_indices_tensor is always set when spec_sequence_masks is set
@@ -2493,7 +2501,7 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
         # 2. Recurrent attention
 
         # 2.1: Process the multi-query part
-        if spec_sequence_masks is not None:
+        if spec_sequence_masks is not None and not lz_mixed:
             core_attn_out_spec, last_recurrent_state = (
                 fused_sigmoid_gating_delta_rule_update(
                     A_log=self.A_log,
@@ -2672,7 +2680,8 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
 
         # 3. Merge core attention output
         if spec_sequence_masks is not None and core_attn_out_non_spec is not None:
-            core_attn_out.index_copy_(0, spec_token_indx, core_attn_out_spec.squeeze(0))
+            if not lz_mixed:
+                core_attn_out.index_copy_(0, spec_token_indx, core_attn_out_spec.squeeze(0))
             core_attn_out.index_copy_(
                 0, non_spec_token_indx, core_attn_out_non_spec.squeeze(0)
             )
@@ -3257,6 +3266,19 @@ class QwenGatedDeltaNetAttention(GatedDeltaNetAttention):
             output_gate[:num_actual_tokens],
             core_attn_out[:num_actual_tokens],
         )
+        if gdn_lazy.NOSCRATCH and attn_metadata.spec_sequence_masks is not None:
+            # [gdnlazy] verify rows next to prefill rows: same kernel (and norm) as in a pure verify batch
+            lz, idx, n = gdn_lazy.STATE, attn_metadata.spec_token_indx, attn_metadata.num_spec_decodes
+            assert lz.mixed_ctl is not None and lz.mixed_ctl.shape[1] == n
+            out = torch.empty((idx.shape[0], *core_attn_out.shape[1:]), dtype=core_attn_out.dtype, device=core_attn_out.device)
+            gdn_lazy.decode(
+                layer=self, mixed_qkv=mixed_qkv.index_select(0, idx), a=a.index_select(0, idx), b=b.index_select(0, idx),
+                state_indices=attn_metadata.spec_state_indices_tensor[:n],
+                cu_seqlens=attn_metadata.spec_query_start_loc[: n + 1],
+                num_accepted_tokens=attn_metadata.num_accepted_tokens[:n], conv_state=self.kv_cache[0],
+                state=self.kv_cache[1], output_gate=output_gate.index_select(0, idx), out=out, row_ctl=lz.mixed_ctl,
+            )
+            core_attn_out.index_copy_(0, idx, out)
 
 
 @eager_break_during_capture

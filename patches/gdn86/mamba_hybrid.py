@@ -217,7 +217,11 @@ class MambaHybridModelState(DefaultModelState):
             )
             lz_eager = not verify_only or bool(input_batch.is_prefilling_np.any())
             lz_force = not verify_only
-            self._lz_lazy_step = not lz_eager
+            if gdn_lazy.NOSCRATCH:  # verify rows always use the log, whatever else is in the batch; `eager` is per row
+                lz_eager = lz_force = False
+                lz_rows = ~prefilling
+                assert bool((sched[lz_rows] <= self.vllm_config.num_speculative_tokens + 1).all() and (sched > 0).all())
+            self._lz_lazy_step = not lz_eager if not gdn_lazy.NOSCRATCH else bool((~input_batch.is_prefilling_np).any())
             lz_kwargs = dict(
                 lz_ptr=self._lz.ctr, row_ctl_ptr=self._lz.row_ctl, lz_stride=self._lz.max_reqs,
                 lz_force=int(lz_force), lz_eager=int(lz_eager), LAZY=True,
@@ -241,6 +245,16 @@ class MambaHybridModelState(DefaultModelState):
             **lz_kwargs,
         )
 
+        if self._lz is not None and gdn_lazy.NOSCRATCH:
+            self._lz.mixed_ctl = None
+            if input_batch.is_prefilling_np.any():
+                # prompt rows leave their state in the running block: log unused before and after this step
+                async_tensor_h2d(
+                    torch.from_numpy(input_batch.is_prefilling_np.astype(np.int32)), out=self._lz.row_ctl[3, :num_reqs]
+                )
+                if prefilling.any() and lz_rows.any():
+                    rows = async_tensor_h2d(torch.from_numpy(lz_rows.nonzero()[0]), device=self.device)
+                    self._lz.mixed_ctl = self._lz.row_ctl.index_select(1, rows)
         if replayssm is not None:
             replayssm.reset_new_slots(
                 idx_mapping=input_batch.idx_mapping,
@@ -464,6 +478,7 @@ class MambaHybridModelState(DefaultModelState):
             return {}
         lazy_step, self._lz_lazy_step = self._lz_lazy_step, False
         return dict(
+            row_eager_ptr=self._lz.row_ctl[3], PER_ROW=gdn_lazy.NOSCRATCH,
             lz_ptr=self._lz.ctr, lz_stride=self._lz.max_reqs, lz_lazy_step=int(lazy_step), LAZY=True,
             MM=self.vllm_config.num_speculative_tokens + 1, CAP=gdn_lazy.CAP,
         )
@@ -522,6 +537,8 @@ def _scatter_num_accepted_kernel(
     LAZY: tl.constexpr = False,
     MM: tl.constexpr = 1,
     CAP: tl.constexpr = 1,
+    row_eager_ptr=None,  # per batch row, PER_ROW: eager rows left their state in the running block
+    PER_ROW: tl.constexpr = False,
 ):
     row = tl.program_id(0)
     req_state_idx = tl.load(idx_mapping_ptr + row)
@@ -533,7 +550,10 @@ def _scatter_num_accepted_kernel(
     if LAZY:
         rep = tl.load(lz_ptr + req_state_idx)
         start = tl.load(lz_ptr + lz_stride + req_state_idx)
-        if lz_lazy_step != 0:
+        lazy_row = lz_lazy_step != 0
+        if PER_ROW:
+            lazy_row = tl.load(row_eager_ptr + row) == 0
+        if lazy_row:
             rep, start = lazy_advance(rep, start, accepted, MM, CAP)
         else:
             rep = -1

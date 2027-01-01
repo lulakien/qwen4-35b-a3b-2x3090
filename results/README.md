@@ -9,6 +9,8 @@ the server log and a `summary.md`. Tables across folders: `python3 scripts/table
 
 | folder | what |
 |---|---|
+| `final7_general`, `final7_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 7; `r7_day_general`, `r7_day_agent`: the round-6 build on the same night (`notes/speed-round7.md`) |
+| `r7_checks/` | round 7: recorded agent turns (`r7_speed_*`: b = round 6, n = round 7), draft-length tuning, screened lm_head, growing chats, resume, preemption, `DET=1`, `long1m` needle |
 | `final6_general`, `final6_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 6; `r6_day_general`, `r6_day_agent`: the round-5 build on the same evening (`notes/speed-round6.md`) |
 | `r6_checks/` | round 6: `launch/long1m.sh` needles and NLL, four parallel growing chats (`r6_soak*`), cache capacity, mixed load, resume, preemption and long-prompt logprob checks |
 | `agt_r6m*`, `gen_r6m*` | round-6 combined builds: `m1` (decode transfers, drafter, fused sum), `m3` (everything), `m3det` (`DET=1`) |

@@ -17,6 +17,8 @@
 #   MAXLEN [262144]  UTIL [0.94]  MAXSEQS [8]
 #   TEXT_ONLY [1]    1 = --language-model-only (skip the vision tower; frees VRAM)
 #   MNBT []          --max-num-batched-tokens (prefill chunk; vLLM picks 2048 with spec decode)
+#   PREFIX_UNIT []  --prefix-match-unit: prefix-cache hits may end every N tokens instead of every KV block
+#                    (use 64; the agent profile also needs overlay ckpt; unset = block-sized hits)
 #   CG_MAX []        --compilation-config max_cudagraph_capture_size (unset = vLLM default)
 #   OVERLAYS []      comma- or space-separated opt-in patch names under patches/ (each patches/<name>/mounts.txt lists
 #                    "<file in patches/<name>> <absolute path in the image>" lines; mounted read-only; when two
@@ -62,6 +64,7 @@ case "${SPEC:-mtp}" in
 esac
 [ -n "${CG_MAX:-}" ] && ARGS+=(--compilation-config "{\"max_cudagraph_capture_size\":$CG_MAX}")
 [ -n "${MNBT:-}" ] && ARGS+=(--max-num-batched-tokens "$MNBT")
+[ -n "${PREFIX_UNIT:-}" ] && ARGS+=(--prefix-match-unit "$PREFIX_UNIT")
 
 MOUNTS=(${EXTRA_MOUNTS[@]+"${EXTRA_MOUNTS[@]}"})
 declare -A MSRC=(); MORDER=()   # container path -> overlay file; a later overlay replaces an earlier one's file
