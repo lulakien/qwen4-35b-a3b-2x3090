@@ -18,14 +18,15 @@ it fast there, plus the launchers, the benchmark harness behind every number bel
 | n-gram embedding table (PLE/Engram, 20.5B params) | FP8 in Qwen's FP8 repo | Qwen's FP8 table byte for byte, in pinned host RAM |
 | dense projections (GDN, QSA, hyper-connections, shared expert, MTP fc) | BF16 | **int8 per output channel by default** (`w8dense`, converted at load). Leave `w8dense` out of `OVERLAYS` for BF16 |
 | draft heads (MTP / DFlash2 lm_head copy, DFlash2 body) | BF16 | int8 per channel. Draft proposals only; the target verifies every token |
-| target lm_head, norms, embedding, everything else | BF16 | BF16 |
+| target lm_head | BF16 | BF16. For most requests an int8 copy first rules out tokens that provably cannot be among the best; the rest are scored from the BF16 rows, so the chosen tokens are the same (`headscreen`) |
+| norms, embedding, everything else | BF16 | BF16 |
 | KV cache | | BF16; FP8 E4M3 only on the `long1m` profile |
 
 Quality checks, same harness for every row ([REPORT.md section 7](REPORT.md#7-correctness)):
 - NLL on 6 fixed texts (885 tokens) is **0.978** as served, against 0.984-0.988 for the stock baseline and
   0.979 published for the FP8 reference recipe.
 - int8 dense weights vs BF16: mean |Δlogprob| 0.030 against a 0.026 A/A floor, top-1 agreement 98.2% vs 98.6%.
-- Planted needles are found 3/3 at 16K, 64K, 128K and 250K, and at 1.04M on `long1m`. Tool-call streaming and
+- Planted needles are found 3/3 at 16K, 64K, 128K and 250K, and at 998K on `long1m`. Tool-call streaming and
   non-streaming outputs match.
 
 That is a regression gate, not a full evaluation: coding and long-reasoning quality have not been compared with an
@@ -47,20 +48,23 @@ H100 deployment of the official weights.
 - **general**: MTP k=2 speculative decoding. Best for mixed chat, prose and tool use.
   Uses Qwen's 2026-12-07 MTP weights ([update steps](REPORT.md#updating-the-mtp-weights-2026-12-07)); with the older ones
   code is ~7% slower.
-- **agent**: a DFlash2 drafter (k=7) instead of MTP, by default
+- **agent**: a DFlash2 drafter instead of MTP, by default
   [dari-ai's agent-tuned one](https://huggingface.co/dari-ai/Qwen4-35B-A3B-DFlash2-Agent): on tool calls 5.3 accepted tokens per step
-  against 3.5 with [RadixArk's](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2). 3.1x the stock speed on code; prose is ~10% slower than general. Each step verifies 2 to 7 drafts, chosen from the drafter's confidence. Recorded agent turns run at 400 tok/s end to end with one chat and 196 per chat with four. Its single-stream
-  numbers move ±25% from run to run with acceptance length.
-- **long1m**: the general overlays with an FP8 KV cache, 1,048,576 max-model-len and a 1.32M-token KV pool.
-  1M-token needle 3/3, cold TTFT 135 s; warm agent turn at 1M 0.45 s, decode at 1M depth 223 tok/s (the last two measured
-  before round 4; [`results/ctx1m_general_pov`](results/ctx1m_general_pov)).
-- Up to 8 concurrent streams (8 streams: ~1,000-1,150 tok/s total). For several interactive agents sharing the
+  against 3.5 with [RadixArk's](https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2). It drafts 7 tokens, and the target
+  verifies 2, 3, 5 or 7 of them per step, depending on the drafter's confidence. 3.1x the stock speed on code; prose is ~10%
+  slower than general. Recorded coding-agent turns run at 400 tok/s with one chat and 196 tok/s per chat with four, waits included.
+  Single-stream numbers move by up to ±25% from run to run with the accepted length.
+- **long1m**: the general overlays with an FP8 KV cache, 1,048,576 max-model-len and a 1.37M-token KV pool.
+  Needles 3/3 at 998K; cold 1M prompt 134 s (7,449 tok/s), warm agent turn at 1M 0.72 s, decode at 1M depth 282 tok/s
+  (one run; [`results/r7_ctx1m`](results/r7_ctx1m)).
+- Up to 8 concurrent streams (8 streams writing code: 1,502 tok/s total on general, 1,267 on agent;
+  [`r7_conc_general`](results/r7_conc_general), [`r7_conc_agent`](results/r7_conc_agent)). For several interactive agents sharing the
   server, `MNBT=2048` keeps one agent's long prompt from stalling the others (REPORT.md section 7b).
 - Batch-1 bit-exact outputs are available with `DET=1` at ~no cost (identical requests give identical tokens and
   logprobs; see Limitations).
 
 Raw data: [`results/final7_general`](results/final7_general), [`results/final7_agent`](results/final7_agent),
-[`results/ctx1m_general_pov`](results/ctx1m_general_pov); index in [`results/README.md`](results/README.md).
+[`results/r7_ctx1m`](results/r7_ctx1m); index in [`results/README.md`](results/README.md).
 
 ## Quick start
 
@@ -97,7 +101,7 @@ copy-engine paths work unchanged.
 ## Reproduce the numbers
 
 ```bash
-scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast"
+scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 PREFIX_UNIT=64 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,ckpt"
 python3 scripts/table.py final7_general mylabel
 ```
 
@@ -117,14 +121,18 @@ file. In the profiles:
 |---|---|
 | `skinny86` | Triton split-K GEMM for decode token counts, plans tuned on a 3090 |
 | `hostar_ce` + `hostll` | all-reduce without P2P: mapped host memory for small messages (a flag-in-word low-latency path up to 16 KB, whose spare CTAs also L2-prefetch the next HC mix's weights) and the DMA copy engines for prefill sizes and the target-logits gather; bit-exact vs NCCL |
-| `pov` | prefill all-reduce overlap and cross-layer pipelining: each half's transfer hides behind the other half's attention, MoE and the next layer's input work; each GPU mixes the hyper-connections for its own token rows only. In decode, the target lm_head runs in slices whose gathers overlap |
-| `w8dense` | int8 per-channel dense projections (the one numerics change, see above) |
+| `pov` | prefill all-reduce overlap and cross-layer pipelining: each half's transfer hides behind the other half's attention, MoE and the next layer's input work; each GPU mixes the hyper-connections for its own token rows only. When a request needs the full target lm_head, it runs in slices whose gathers overlap |
+| `headscreen` | the target lm_head reads an int8 copy first and only the possible winners from the BF16 rows; same tokens, needs 243 MiB per GPU (not in `long1m`) |
+| `w8dense` | int8 per-channel dense projections (the one weight change besides the INT4 experts) |
 | `hcfuse` | the hyper-connection mix in one kernel for decode |
 | `moefast` | MoE routing (top-k + alignment) in one kernel, deterministic; expert sum + shared-expert add in one kernel |
 | `gdn86` | GDN decode in one launch, without writing a full state per draft token |
 | `qsa86` | sm_86 tiles for QSA sparse attention |
 | `draftw8` | int8 draft heads over the 98K most frequent tokens, int8 drafter body, replicated MTP projections |
+| `inprep` | the small input-preparation steps before each decode step in fewer launches |
+| `ckpt` | prefix cache: a running chat keeps its resume state, and follow-up turns resume at 64-token steps (`PREFIX_UNIT`; not in `long1m`) |
 | `dflash2` | DFlash2 drafter support (agent profile) |
+| `dynk` | picks how many drafts to verify in each step (agent profile) |
 
 How each was measured, and what was tried and rejected, is in [REPORT.md](REPORT.md) (sections 6 and 8) and
 [`notes/`](notes/).
@@ -135,19 +143,20 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) to help.
 
 | # | item | expected effect | status |
 |---|---|---|---|
-| 1 | DFlash2 by content and batch size: DFlash2 for code, MTP-2 for prose, shorter k at 4+ streams | agent prose and 4-stream prose back to general's level | open |
-| 2 | **Fine-tune the DFlash2 drafter** on this target's own outputs: pipeline works end to end (`notes/drafter-finetune-runbook.md`), but round 1 (2.5M positions, hard-label CE) moved acceptance only within noise. Next: logit-matching loss, several times more data | agent prose acceptance 2.2 → ≥2.5 | round 1: no gain |
-| 3 | a draft length per request instead of one per batch | +10% or more at 4 streams (simulated) | open, needs variable-length kernels |
-| 4 | real PCIe peer-to-peer between the cards (needs a patched NVIDIA driver) | most of the remaining all-reduce time | open |
-| 5 | calibrated expert quantization (GPTQ/AutoRound) instead of RTN | quality | waiting for calibration support |
-| 6 | numbers on other cards (3090 Ti, A5000, A6000, 4090), NVLink pairs, stock cards without gpu-unlock | coverage | **help wanted**: open a benchmark report |
+| 1 | a draft length per request instead of one per batch | +10% or more at 4 streams (simulated) | open, needs variable-length kernels |
+| 2 | fine-tune the DFlash2 drafter on this target's own outputs: the pipeline works end to end (`notes/drafter-finetune-runbook.md`), but round 1 (2.5M positions, hard-label CE, from RadixArk's drafter) moved acceptance only within noise. Next: logit-matching loss, several times more data | prose acceptance 2.1 → ≥2.5 | round 1: no gain |
+| 3 | real PCIe peer-to-peer between the cards (needs a patched NVIDIA driver) | most of the remaining all-reduce time | not planned here |
+| 4 | calibrated expert quantization (GPTQ/AutoRound) instead of RTN | quality | open |
+| 5 | numbers on other cards (3090 Ti, A5000, A6000, 4090), NVLink pairs, stock cards without gpu-unlock | coverage | **help wanted**: open a benchmark report |
 
-Done in round 7 (2027-01-02, `notes/speed-round7.md`): agent turns +17% with one chat and +29% with four, and several long chats keep their cache.
-Done in round 6 (2026-12-29): decode step -5% general, -8% agent, cold prefill +17-20%, an agent-tuned drafter.
-`notes/speed-round6.md`.
+### Done so far
 
-Done in round 5 (2026-12-05): prefill attention split per part (-5.7% cold TTFT), trimmed draft vocabulary, HC weight
-prefetch, copy-engine logits gather (decode step -7% general, -4% agent). `notes/speed-round5.md`, `notes/attn-split.md`.
+- **Round 7** (2027-01-02): recorded agent turns +17% with one chat and +29% with four, and several long chats keep their
+  cache ([notes](notes/speed-round7.md)).
+- **Round 6** (2026-12-29): decode step -5% general and -8% agent, cold prefill +17-20%, an agent-tuned drafter
+  ([notes](notes/speed-round6.md)).
+- **Round 5** (2026-12-05): prefill attention split per part (-5.7% cold TTFT), trimmed draft vocabulary, decode step -7% general
+  and -4% agent ([notes](notes/speed-round5.md), [attention split](notes/attn-split.md)).
 
 ## Test machine
 
@@ -157,10 +166,10 @@ prefetch, copy-engine logits gather (decode step -7% general, -4% agent). `notes
 | GPU links | PCIe 4.0 x8 / x8, no NVLink, no P2P (`nvidia-smi topo`: PHB) |
 | GPU firmware mod | [gpu-unlock](https://github.com/Zagitta/gpu-unlock) active on both cards (see below) |
 | CPU / RAM | AMD Ryzen 7 9700X, 64 GB DDR5 (59 GB usable) |
-| OS | CachyOS, Linux 7.3.7-2-cachyos, NVIDIA driver 620.85.02 |
-| container | Docker 29.10.1, NVIDIA Container Toolkit |
+| OS | CachyOS, Linux 7.4.0-6-cachyos, NVIDIA driver 620.85.02 |
+| container | Docker 29.10.2, NVIDIA Container Toolkit |
 | image | `vllm/vllm-openai` @ `sha256:63a160da...` (vLLM 0.1.dev26393+gf247de72b, torch 2.14.0+cu132, triton 3.8.0, Python 3.14), pinned in `launch/image.env` |
-| model | `Qwen/Qwen4-35B-A3B` @ `849378c` (BF16 experts) and `Qwen/Qwen4-35B-A3B-FP8` @ `4d35041` (n-gram table), Apache-2.0 |
+| model | `Qwen/Qwen4-35B-A3B` @ `849378c` (BF16 experts), MTP weights from @ `c93e56b` (2026-12-07), and `Qwen/Qwen4-35B-A3B-FP8` @ `4d35041` (n-gram table), Apache-2.0 |
 
 ### gpu-unlock
 
@@ -181,20 +190,22 @@ is rated for 71. It is third-party software that reprograms the GPU: read its RE
   (a second server on this 59 GB machine once took it down).
 - **The expert quantization is RTN, not calibrated.** NLL matches Qwen's FP8 reference within noise, but this is not
   an official Qwen quant.
-- **Prefill is compute-bound.** Since the round-5 attention split, the all-reduces (~15 GB/s per direction at x8/x8)
-  run behind compute and GPU1's compute stream is ~95% busy ([notes/attn-split.md](notes/attn-split.md)), so a lower
-  power cap slows prefill. Cold 64K takes ~6.0-6.2 s, 262K ~27-28 s; `long1m` with FP8 KV took ~2.8 min for a cold
-  1M prompt (before round 4).
+- **Prefill is mostly compute-bound.** The all-reduces (~15 GB/s per direction at x8/x8) run behind compute, and each GPU is
+  busy ~90% of the time, so a lower power cap slows prefill.
 - **NVLink is not used.** `launch/serve.sh` sets `NCCL_P2P_DISABLE=1` and the all-reduces go through pinned host
   memory, so an NVLink pair runs the same path as PCIe (a user's NVLink pair at 250 W matched the round-4 agent
-  numbers). An NVLink all-reduce could shave part of the 0.6-1.1 ms per decode step the all-reduces take; not built.
+  numbers). An NVLink all-reduce could shave part of the 0.6-0.9 ms per decode step the all-reduces take; not built.
 - **Temperature 0 is not bit-deterministic by default**: MoE route placement and the QSA top-k order vary between
   runs. `DET=1` makes identical batch-1 requests bit-identical (prompt logprobs and greedy decode) at ~no cost; it
   does not cover different batch mixes or prefix-cache hits, and prompts longer than one prefill chunk (8192 tokens)
   still differ at noise level (mean |Δ logprob| ~0.001-0.002) between identical requests.
-- **Several long chats at once**: on `agent`, chats that add up to more than ~440K tokens start evicting each other's cache and get re-read from
-  the start (`notes/speed-round6.md`).
-- **DFlash2 (`agent`) trades prose for code**: prose is ~15% slower than `general`, and 4-stream prose ~40% slower.
+- **Very long chats still compete for the cache.** Four chats growing to 120-135K tokens each keep their cache in our tests; four
+  at 120-160K do not fit (simulated), and a chat that loses its cache is read again from the start.
+- **New short prompts start later than in round 6**: ~10 ms on `general`, and 20-60 ms on `agent` when four arrive at once. On `general` this
+  comes from the finer resume points; `PREFIX_UNIT= launch/general.sh` turns them off.
+- **The draft-length tuning belongs to dari-ai's drafter.** With another one the output stays correct
+  but the speed may not be the best: `EXTRA_ENV=-e,QWEN4_DYNK=0` always verifies 7, and `bench/dynk_tune.py` re-tunes it.
+- **DFlash2 (`agent`) trades prose for code**: prose is ~10% slower than `general`, with one stream and with four.
 - **Vision is off** (`TEXT_ONLY=1`, `--language-model-only`). `TEXT_ONLY=0` loads the vision tower; it is untested here.
 - **The first boot compiles kernels** (~1-2 min); they are cached in `~/.cache/qwen4-w4a16` (`CACHE_DIR`). Delete
   the Triton cache after changing a kernel.
@@ -207,11 +218,11 @@ patches/     the overlays (README.md lists them); each has mounts.txt, env, stoc
 quant/       the W4A16 builder (tonyd2wild's MIT script + provenance) and size manifests
 bench/       stdlib benchmark harness (README.md lists the scripts)
 scripts/     fullsuite.sh, matrix.sh, table.py, steptime.py, profiling and micro-benchmarks, fetch_bf16_src.sh
-tools/       env_report.sh (for issues), gemm_tflops.py (gpu-unlock check)
+tools/       env_report.sh (for issues), gemm_tflops.py (gpu-unlock check), draft_vocab.py, drafter/ (fine-tuning)
 results/     raw JSON per configuration (README.md is the index); profile/ has trace summaries
 experiments/ matrices/: the A/B matrix files behind REPORT.md
-notes/       engineering notes: sm_86 code study, QSA, copy-engine all-reduce, determinism, hcfuse, moefast,
-             qsamr, drafter training, speed round 4
+notes/       engineering notes: speed rounds 4-7, sm_86 code study, QSA, attention split, copy-engine all-reduce,
+             determinism, hcfuse, moefast, qsamr, drafter training
 meta/        config, index and tokenizer files of the two Qwen repos at the pinned revisions
 REPORT.md    the long write-up: decisions, every measurement, dead ends, next steps
 ```

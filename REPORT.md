@@ -27,7 +27,8 @@ Profile numbers are `results/final7_*` (round 7, 2027-01-02: draft length chosen
 - **general**: MTP k=2, int8 draft head, int8 dense projections (`w8dense`), skinny GEMMs, host/copy-engine all-reduce, prefill all-reduce overlap (`pov`), QSA tuning, 8192-token prefill chunks. Best for mixed chat, prose and tool use.
 - **agent**: the same overlays with a DFlash2 drafter (k=7; dari-ai's agent-tuned one if present, else RadixArk's) instead of MTP. 2.8× the stock speed on code; prose ~15% slower than general; 4-stream prose ~40% slower.
 - `w8dense` is the only overlay that changes model numerics beyond kernel summation order. Against the BF16-dense server, mean |Δlogprob| is 0.030 vs a 0.026 A/A floor, top-1 agreement 98.2% vs 98.6%, and NLL is identical (section 7). Leave it out of `OVERLAYS` for BF16-exact dense weights; the previous BF16-dense profile numbers are `results/final_*`.
-- **long1m** (`launch/long1m.sh`) = the general overlays (including w8dense and pov) with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool is 1,284,140 tokens. Results (`results/ctx1m_general_pov/`):
+- **long1m** (`launch/long1m.sh`) = the general overlays (including w8dense and pov) with FP8 KV, max-model-len 1,048,576, 4096-token chunks, 2 sequences and util 0.95. The KV pool was 1,284,140 tokens in the older runs below. Results (`results/ctx1m_general_pov/`):
+  - round 7: KV pool 1,365,441; agent stream at 1M: cold 134.0 s (7,449 tok/s), warm turn 0.72 s, decode 282 tok/s (one run, `results/r7_ctx1m/`). The warm turn was 0.45 s in the older run; the cause of the difference was not checked;
   - round 6: 999K-token needle 3/3, cold TTFT 134.7 s, KV pool 1,323,749 (`results/r6_checks/r6_long1m_needle.json`); the lines below are older;
   - 1.04M-token needle: 3/3, cold TTFT 168 s (176 s without pov, `results/ctx1m_general_w8/`);
   - agent stream at 1M: cold 161 s (6,217 tok/s; 168 s without pov); warm turn 0.45 s (996,608 cached tokens);
@@ -275,7 +276,18 @@ After round 4 (`notes/speed-round4.md`), moefast does the alignment deterministi
 
 ## 7b. Concurrency, multi-agent and 1M context
 
-Concurrency (`bench/concurrency.py`; 256 forced code tokens per stream, greedy; measured on the BF16-dense profiles before w8dense; `results/final_*/concurrency.json`):
+Concurrency (`bench/concurrency.py`; 256 forced code tokens per stream, greedy), after round 7 (`results/r7_conc_general/`, `results/r7_conc_agent/`; one run each):
+
+| streams | general: total tok/s (per stream) | agent: total tok/s (per stream) |
+|---|---|---|
+| 1 | 367 (404) | 500 (537) |
+| 2 | 600 (357-363) | 782 (425-453) |
+| 4 | 1,076 (298-314) | 1,042 (298-314) |
+| 8 | 1,502 (199-210) | 1,267 (168-194) |
+
+No errors at 8 streams. From 4 streams on, general is as fast as agent or faster. In the join test (below) at the default 8192 chunk, the newcomer's cold 150K prompt now takes 14.3 s on general, with a longest stall of 0.79 s for the first agent. On agent it takes 11.9 s; the first agent had already finished there, so that run says nothing about stalls.
+
+The same test on the BF16-dense profiles before w8dense (`results/final_*/concurrency.json`):
 
 | streams | general: total tok/s (per stream) | agent: total tok/s (per stream) |
 |---|---|---|
@@ -286,7 +298,7 @@ Concurrency (`bench/concurrency.py`; 256 forced code tokens per stream, greedy; 
 
 No errors and no OOM at 8 streams. Peak memory is 22.2-22.4 of 24.6 GB per card.
 
-**Second agent joins.** The first agent decodes while a newcomer sends a cold 150K prompt; during that prefill the first agent is almost starved, getting one decode step per prefill chunk:
+**Second agent joins** (same older profiles). The first agent decodes while a newcomer sends a cold 150K prompt; during that prefill the first agent is almost starved, getting one decode step per prefill chunk:
 
 | prefill chunk (`MNBT`) | newcomer cold TTFT | first agent's longest stall |
 |---|---|---|
@@ -335,8 +347,8 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 cd ~/ai/qwen4-35b-3090
 launch/general.sh            # or launch/agent.sh / launch/long1m.sh; stock: launch/serve.sh; stop: launch/stop.sh
 docker logs -f qwen4-w4a16   # ready in ~60-90 s ("OpenAI server is ready")
-scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,gdn86,hcfuse,moefast"
-python3 scripts/table.py mtp1_bf16kv_ram final3_general final3_agent mylabel
+scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 PREFIX_UNIT=64 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,ckpt"
+python3 scripts/table.py mtp1_bf16kv_ram final7_general final7_agent mylabel
 ```
 
 Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are in `patches/*/stock.diff`. Standalone tests: `patches/hostar/test_hostar.py`, `patches/hostar_ce/test_ce.py`, `patches/qsa86/test_qsa86.py`, `patches/skinny86/tune_skinny86.py`.
@@ -345,10 +357,10 @@ Overlays and their stock-file sha256 are in `patches/*/stock.sha256`; diffs are 
 
 Round-6 candidate list with verdicts (outside audit checked against traces, first A/B: 48K draft vocab -1.8% step, power split 265/295 W to try): `notes/round6-candidates.md`.
 
-1. **DFlash2 batch- and content-aware fallback.** Use DFlash2 for code and MTP-2 for prose, or a shorter k at 4+ streams, to stop the 4-stream prose regression in the agent profile. Now first: drafter fine-tuning round 1 did not move acceptance (below).
+1. **Done in round 7 (`patches/dynk`): a draft length chosen per step.** 4-stream prose on the agent profile went 545 -> 785 tok/s (general: 887). Next: a length per request instead of per batch (needs variable-length kernels).
 2. **DFlash2 drafter fine-tune, round 2 only with a different recipe.** The pipeline works end to end on this box (`notes/drafter-finetune-runbook.md` section 8: 2.5M positions generated, dumped, trained and served in ~70 min). Hard-label CE on the target's own outputs lowered the held-out loss 3.36→3.05 but the simulated acceptance only 2.88→2.98, and served acceptance stayed within noise (prose 2.18→2.21, MT-Bench 2.80→2.89, code flat); a 3-epoch run at lr 6e-4 overfit. Left to try: RadixArk's CE+L1 logit loss (needs the final hidden state as a third tap) and several times more data.
 3. **Done in round 6 (`QWEN4_GDN_LAZY`, 0.1 ms general / 0.2 ms agent): GDN spec-verify state writes.** `_gdn_mtp_update_kernel` wrote one fp32 state per draft position (1 MB per token per layer per rank) so vLLM can roll back to any accepted length: 0.21 ms/step general, 0.45 ms/step agent. Writing only the step's start state plus per-token k/v/decay/beta and rebuilding the accepted state next step would be bit-identical but changes vLLM's spec-state slot protocol.
-4. **Remaining decode launch tax.** Round 6 took most of this list (conv + state + norm in one launch, MoE sum, overlapped logits gather); folding `hc_combine_norm` into hcfuse was slower. What is left is in `notes/speed-round6.md`. A tuned int8 target lm_head would save ~0.3 ms/step but changes sampling numerics.
+4. **Remaining decode launch tax.** Round 6 took most of this list (conv + state + norm in one launch, MoE sum, overlapped logits gather); folding `hc_combine_norm` into hcfuse was slower. What is left is in `notes/speed-round6.md`. The lm_head is done without changing sampling: round 7's `headscreen`.
 5. **Prefill on rank 1.** Round 6 shifts part of the hyper-connection rows to GPU 0 (`QWEN4_POV_HCSP_FRAC=0.54`). Before that: with the attention split, rank 1's compute stream is 94.5% busy in a 24K prefill and rank 0 waits for it (GPU 1 runs the same kernels ~6% slower; clocks/thermals not checked). Further prefill gains need compute on rank 1, not more overlap.
 6. Calibrated quantization (GPTQ/AutoRound on the experts) instead of RTN, once transformers supports qwen4 calibration; current NLL already matches Qwen's FP8 within noise.
 7. `DET=1` is batch-1 bitwise only for prompts within one prefill chunk: three identical 22K-token requests differ at noise level (mean |Δ logprob| 0.001-0.002) in every config, from position 3.8K-11K depending on the overlays (`results/split_quality/rep_*.json`). Not chased yet.

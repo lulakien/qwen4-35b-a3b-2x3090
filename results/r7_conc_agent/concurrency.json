@@ -1,0 +1,168 @@
+{
+ "levels": [
+  {
+   "n": 1,
+   "wall_s": 0.5121090412139893,
+   "aggregate_tok_s": 499.893537112984,
+   "errors": 0,
+   "per_stream_decode": [
+    537.3
+   ],
+   "ttft_s": [
+    0.037
+   ]
+  },
+  {
+   "n": 2,
+   "wall_s": 0.6545448303222656,
+   "aggregate_tok_s": 782.2229682081767,
+   "errors": 0,
+   "per_stream_decode": [
+    425.1,
+    453.2
+   ],
+   "ttft_s": [
+    0.054,
+    0.054
+   ]
+  },
+  {
+   "n": 4,
+   "wall_s": 0.9823799133300781,
+   "aggregate_tok_s": 1042.3665896514901,
+   "errors": 0,
+   "per_stream_decode": [
+    314.1,
+    304.1,
+    303.3,
+    298.0
+   ],
+   "ttft_s": [
+    0.17,
+    0.051,
+    0.051,
+    0.116
+   ]
+  },
+  {
+   "n": 8,
+   "wall_s": 1.6166553497314453,
+   "aggregate_tok_s": 1266.8129916127198,
+   "errors": 0,
+   "per_stream_decode": [
+    170.6,
+    173.3,
+    181.4,
+    193.9,
+    168.1,
+    184.3,
+    175.1,
+    178.7
+   ],
+   "ttft_s": [
+    0.1,
+    0.099,
+    0.099,
+    0.099,
+    0.099,
+    0.099,
+    0.099,
+    0.098
+   ]
+  }
+ ],
+ "join": {
+  "join_tokens": 150525,
+  "newcomer_ttft_s": 11.929273863999697,
+  "newcomer_error": null,
+  "first_decode_before": 676.371965353,
+  "first_decode_during": null,
+  "first_decode_after": null,
+  "first_max_stall_s": 0.012457214001187822,
+  "first_total_decode": 678.9291194072781,
+  "gpu_mem_before": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 21120,
+    "memory_total_mib": 24576
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 21133,
+    "memory_total_mib": 24576
+   }
+  ],
+  "gpu_mem_after": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 22250,
+    "memory_total_mib": 24576
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "memory_used_mib": 22239,
+    "memory_total_mib": 24576
+   }
+  ]
+ },
+ "meta": {
+  "timestamp": "2027-01-02T02:54:15+03:00",
+  "base": "http://127.0.0.1:8020",
+  "model": "qwen4-35b-a3b-w4a16",
+  "python": "3.14.10",
+  "gpus": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 279.28,
+    "clocks_sm": 1590,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22250,
+    "temperature_gpu": 63.44,
+    "utilization_gpu": 100
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 277.01,
+    "clocks_sm": 1665,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22239,
+    "temperature_gpu": 58.91,
+    "utilization_gpu": 100
+   }
+  ],
+  "host_memory": {
+   "total_mib": 61396,
+   "available_mib": 14347,
+   "used_mib": 47049
+  },
+  "server_models": {
+   "object": "list",
+   "data": [
+    {
+     "id": "qwen4-35b-a3b-w4a16",
+     "object": "model",
+     "created": 1798847655,
+     "owned_by": "vllm-frontend-rs",
+     "root": "/models/model",
+     "parent": null,
+     "max_model_len": 262144
+    }
+   ]
+  },
+  "args": {
+   "levels": "1,2,4,8",
+   "join_tokens": 150000,
+   "out": "results/r7_conc_agent/concurrency.json"
+  }
+ }
+}
