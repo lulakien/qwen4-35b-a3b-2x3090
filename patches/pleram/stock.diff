@@ -1,0 +1,60 @@
+--- a/vllm/models/qwen4_exp/common/ngram_embedding.py
++++ b/vllm/models/qwen4_exp/common/ngram_embedding.py
+@@ -7,6 +7,8 @@
+ Unified Virtual Addressing on any CUDA-alike platform.
+ """
+ 
++import ctypes
++import os
+ import threading
+ from abc import ABC, abstractmethod
+ from typing import ClassVar
+@@ -690,6 +692,33 @@
+     )
+ 
+ 
++def _pinned_empty_exact(
++    num_embeddings: int, embedding_dim: int, dtype: torch.dtype
++) -> torch.Tensor:
++    """Pinned host tensor of exactly the requested size.
++
++    torch's pinned-memory cache rounds every block up to a power of two, so a
++    9.5 GiB table takes 16 GiB of RAM. This asks the driver for the same kind of
++    memory directly. The table lives as long as the process, so it is never freed.
++    """
++    num_bytes = num_embeddings * embedding_dim * dtype.itemsize
++    fallback = dict(dtype=dtype, device="cpu", pin_memory=True)
++    if num_bytes == 0 or os.environ.get("QWEN4_PLE_EXACT", "0") != "1":
++        return torch.empty(num_embeddings, embedding_dim, **fallback)
++    torch.cuda.current_stream()  # the driver call needs this device's context
++    ptr = ctypes.c_void_p()
++    alloc = ctypes.CDLL("libcuda.so.1").cuMemHostAlloc
++    alloc.argtypes = [ctypes.POINTER(ctypes.c_void_p), ctypes.c_size_t, ctypes.c_uint]
++    status = alloc(ctypes.byref(ptr), num_bytes, 0)
++    if status != 0 or not ptr.value:
++        logger.warning("Exact-size PLE table failed (CUDA %d); using torch", status)
++        return torch.empty(num_embeddings, embedding_dim, **fallback)
++    buffer = (ctypes.c_ubyte * num_bytes).from_address(ptr.value)
++    table = torch.frombuffer(buffer, dtype=torch.uint8).view(dtype)
++    logger.info("PLE table: %.2f GiB pinned at its exact size", num_bytes / 2**30)
++    return table.view(num_embeddings, embedding_dim)
++
++
+ class Qwen4ExpPLEPinnedHostEmbedding(Qwen4ExpPLEEmbedding):
+     """PLE table loaded into pinned CPU memory and looked up through UVA."""
+ 
+@@ -743,13 +772,7 @@
+             return torch.empty(
+                 num_embeddings, embedding_dim, dtype=dtype, device="meta"
+             )
+-        return torch.empty(
+-            num_embeddings,
+-            embedding_dim,
+-            dtype=dtype,
+-            device="cpu",
+-            pin_memory=True,
+-        )
++        return _pinned_empty_exact(num_embeddings, embedding_dim, dtype)
+ 
+     def _lookup(
+         self,

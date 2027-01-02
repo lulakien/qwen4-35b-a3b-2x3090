@@ -41,12 +41,14 @@ def main():
     ap.add_argument("--reps", type=int, default=3)
     ap.add_argument("--only", default="", help="comma-separated corpus names (prefill only)")
     ap.add_argument("--no-decode", action="store_true")
+    ap.add_argument("--dump", default="", help="also save the raw logprobs and tokens, to compare two servers")
     a = ap.parse_args()
-    res = {"prefill": {}, "decode": {}}
+    res = {"prefill": {}, "decode": {}}; raw = {}
     for name, text in L.corpus().items():
         if a.only and name not in a.only.split(","):
             continue
         runs = [score(text, uuid.uuid4().hex) for _ in range(a.reps)]
+        raw[name] = runs[0]
         n = len(runs[0])
         exact = sum(all(r[i] == runs[0][i] for r in runs[1:]) for i in range(n))
         bad = [i for i in range(n) if any(r[i] != runs[0][i] for r in runs[1:])]
@@ -56,6 +58,7 @@ def main():
               f"{bad[0] if bad else None}, head {bad[:12]}", flush=True)
     for i, p in enumerate([] if a.no_decode else PROMPTS):
         runs = [decode(p, uuid.uuid4().hex) for _ in range(a.reps)]
+        raw[f"p{i}"] = runs[0]
         toks_eq = all(r[0] == runs[0][0] for r in runs[1:])
         first = min([next((j for j, (x, y) in enumerate(zip(r[0], runs[0][0])) if x != y), len(r[0]))
                      for r in runs[1:]])
@@ -71,6 +74,8 @@ def main():
     print(json.dumps(res["summary"]))
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     json.dump(res, open(a.out, "w"), indent=1)
+    if a.dump:
+        json.dump(raw, open(a.dump, "w"))
 
 
 if __name__ == "__main__":

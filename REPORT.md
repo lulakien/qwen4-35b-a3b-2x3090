@@ -224,7 +224,7 @@ Other measured options, not adopted:
 | option | effect |
 |---|---|
 | FP8 KV (works on sm_86 via the Triton byte-decode) | KV pool 1.15M tokens vs 654K; decode -6% (169/193 vs 180/203) |
-| Engram on disk (`ENGRAM=disk`) | prefill -7-9%; decode -1 to -4% (4-stream -5%) vs RAM |
+| Engram on disk (`ENGRAM=disk`) | prefill -7-9%; decode -1 to -4% (4-stream -5%) vs RAM; after round 7 on agent: cold 64K +4.5%, recorded agent turns -5% (1 chat) and -9% (4 chats), 8.6 instead of 27.4 GiB of host RAM (`notes/host-ram.md`) |
 
 ## 7. Correctness
 
@@ -347,7 +347,7 @@ Raw data: `results/final_general/concurrency.json`, `results/join_general_mnbt*/
 cd ~/ai/qwen4-35b-3090
 launch/general.sh            # or launch/agent.sh / launch/long1m.sh; stock: launch/serve.sh; stop: launch/stop.sh
 docker logs -f qwen4-w4a16   # ready in ~60-90 s ("OpenAI server is ready")
-scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 PREFIX_UNIT=64 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,ckpt"
+scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 PREFIX_UNIT=64 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,pleram,ckpt"
 python3 scripts/table.py mtp1_bf16kv_ram final7_general final7_agent mylabel
 ```
 

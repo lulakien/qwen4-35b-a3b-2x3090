@@ -1,0 +1,711 @@
+{
+ "label": "x",
+ "model_limit": 262144,
+ "system_prompt_tokens": 463,
+ "output_tokens": 256,
+ "sampled": false,
+ "contexts": {
+  "64k": {
+   "target_context": 65536,
+   "user_budget": 65057,
+   "clamped": false,
+   "user_tokens_built": 65222,
+   "build_error_frac": 0.0025362374533101743,
+   "gpu_mem_before": [
+    {
+     "index": 0,
+     "name": "NVIDIA GeForce RTX 3090",
+     "memory_used_mib": 21862,
+     "memory_total_mib": 24576
+    },
+    {
+     "index": 1,
+     "name": "NVIDIA GeForce RTX 3090",
+     "memory_used_mib": 21879,
+     "memory_total_mib": 24576
+    }
+   ],
+   "cold": {
+    "runs": [
+     {
+      "prompt_tokens": 65733,
+      "completion_tokens": 256,
+      "ttft_s": 5.2140226749979774,
+      "ttft_content_s": 5.2140226749979774,
+      "wall_s": 5.76343096599885,
+      "decode_tok_s": 464.2834878688845,
+      "finish_reason": "length",
+      "prefix_queries": 65733,
+      "prefix_hits": 0,
+      "cached_tokens_usage": 0,
+      "prefix_hit_rate": 0.0,
+      "uncached_tokens": 65733,
+      "prefill_tok_s": 12606.964736689699,
+      "spec": {
+       "drafts": 67.0,
+       "draft_tokens": 469.0,
+       "accepted_tokens": 189.0,
+       "mean_acceptance_length": 3.8208955223880596,
+       "accept_rate": 0.40298507462686567,
+       "accepted_per_pos": {
+        "0": 55.0,
+        "1": 48.0,
+        "2": 35.0,
+        "3": 23.0,
+        "4": 16.0,
+        "5": 7.0,
+        "6": 5.0
+       },
+       "per_pos_accept_rate": {
+        "0": 0.8208955223880597,
+        "1": 0.7164179104477612,
+        "2": 0.5223880597014925,
+        "3": 0.34328358208955223,
+        "4": 0.23880597014925373,
+        "5": 0.1044776119402985,
+        "6": 0.07462686567164178
+       },
+       "enabled": true
+      },
+      "server_tokens": {
+       "prompt": 65733.0,
+       "generation": 256.0
+      },
+      "chunk": {
+       "n_chunks": 68,
+       "exact_chunk_tokens": false,
+       "inter_chunk_ms": {
+        "count": 67,
+        "p50": 8.185943999706069,
+        "p90": 8.74053759907838,
+        "p99": 12.298611260557697,
+        "min": 6.993890001467662,
+        "max": 18.818611999449786,
+        "mean": 8.197513477646124
+       },
+       "per_token_ms": {
+        "count": 67,
+        "p50": 2.2261557496676687,
+        "p90": 7.677494599920465,
+        "p99": 9.009160540445011,
+        "min": 0.752547299998696,
+        "max": 9.409305999724893,
+        "mean": 3.2742271392428512
+       },
+       "tokens_per_chunk": {
+        "count": 68,
+        "p50": 3.5,
+        "p90": 7.0,
+        "p99": 10.329999999999998,
+        "min": 1,
+        "max": 11,
+        "mean": 3.823529411764706
+       }
+      },
+      "text_head": "I need to inspect the repository for TODO/DEPLOY markers and understand the structure before summarizing.\n\nLet me search for those markers first.\n\n**Tool call: grep**\n```json\n{\n  \"pattern\": \"(TODO|DEP",
+      "kind": "cold",
+      "cache_clean": true
+     },
+     {
+      "prompt_tokens": 65731,
+      "completion_tokens": 256,
+      "ttft_s": 5.220504135999363,
+      "ttft_content_s": 5.220504135999363,
+      "wall_s": 5.772990102999756,
+      "decode_tok_s": 461.6798233045782,
+      "finish_reason": "length",
+      "prefix_queries": 65731,
+      "prefix_hits": 0,
+      "cached_tokens_usage": 0,
+      "prefix_hit_rate": 0.0,
+      "uncached_tokens": 65731,
+      "prefill_tok_s": 12590.929589871323,
+      "spec": {
+       "drafts": 69.0,
+       "draft_tokens": 483.0,
+       "accepted_tokens": 187.0,
+       "mean_acceptance_length": 3.710144927536232,
+       "accept_rate": 0.38716356107660455,
+       "accepted_per_pos": {
+        "0": 59.0,
+        "1": 50.0,
+        "2": 35.0,
+        "3": 18.0,
+        "4": 13.0,
+        "5": 7.0,
+        "6": 5.0
+       },
+       "per_pos_accept_rate": {
+        "0": 0.855072463768116,
+        "1": 0.7246376811594203,
+        "2": 0.5072463768115942,
+        "3": 0.2608695652173913,
+        "4": 0.18840579710144928,
+        "5": 0.10144927536231885,
+        "6": 0.07246376811594203
+       },
+       "enabled": true
+      },
+      "server_tokens": {
+       "prompt": 65731.0,
+       "generation": 256.0
+      },
+      "chunk": {
+       "n_chunks": 70,
+       "exact_chunk_tokens": false,
+       "inter_chunk_ms": {
+        "count": 69,
+        "p50": 8.060405001742765,
+        "p90": 8.730012200976489,
+        "p99": 9.63904808028018,
+        "min": 6.989820998569485,
+        "max": 10.642639001162024,
+        "mean": 8.00479463767893
+       },
+       "per_token_ms": {
+        "count": 69,
+        "p50": 2.127577250575996,
+        "p90": 7.654665999871213,
+        "p99": 8.642518560518509,
+        "min": 0.7580153000162682,
+        "max": 8.757375999266515,
+        "mean": 3.251300201980322
+       },
+       "tokens_per_chunk": {
+        "count": 70,
+        "p50": 4.0,
+        "p90": 7.0,
+        "p99": 10.310000000000002,
+        "min": 1,
+        "max": 11,
+        "mean": 3.742857142857143
+       }
+      },
+      "text_head": "I need to inspect the repository for TODO/DEPLOY markers and understand the structure before summarizing.\n\nLet me search for those markers first.\n\n**Tool call: grep**\n```json\n{\n  \"pattern\": \"(TODO|DEP",
+      "kind": "cold",
+      "cache_clean": true
+     }
+    ],
+    "stats": {
+     "ttft_s": {
+      "median": 5.21726340549867,
+      "min": 5.2140226749979774,
+      "max": 5.220504135999363,
+      "n": 2
+     },
+     "ttft_content_s": {
+      "median": 5.21726340549867,
+      "min": 5.2140226749979774,
+      "max": 5.220504135999363,
+      "n": 2
+     },
+     "prefill_tok_s": {
+      "median": 12598.94716328051,
+      "min": 12590.929589871323,
+      "max": 12606.964736689699,
+      "n": 2
+     },
+     "decode_tok_s": {
+      "median": 462.98165558673134,
+      "min": 461.6798233045782,
+      "max": 464.2834878688845,
+      "n": 2
+     },
+     "wall_s": {
+      "median": 5.768210534499303,
+      "min": 5.76343096599885,
+      "max": 5.772990102999756,
+      "n": 2
+     },
+     "prompt_tokens": {
+      "median": 65732.0,
+      "min": 65731,
+      "max": 65733,
+      "n": 2
+     },
+     "completion_tokens": {
+      "median": 256.0,
+      "min": 256,
+      "max": 256,
+      "n": 2
+     },
+     "uncached_tokens": {
+      "median": 65732.0,
+      "min": 65731,
+      "max": 65733,
+      "n": 2
+     },
+     "prefix_hits": {
+      "median": 0.0,
+      "min": 0,
+      "max": 0,
+      "n": 2
+     },
+     "prefix_hit_rate": {
+      "median": 0.0,
+      "min": 0.0,
+      "max": 0.0,
+      "n": 2
+     },
+     "accept_len": {
+      "median": 3.765520224962146,
+      "min": 3.710144927536232,
+      "max": 3.8208955223880596,
+      "n": 2
+     },
+     "accept_rate": {
+      "median": 0.3950743178517351,
+      "min": 0.38716356107660455,
+      "max": 0.40298507462686567,
+      "n": 2
+     },
+     "inter_chunk_p50_ms": {
+      "median": 8.123174500724417,
+      "min": 8.060405001742765,
+      "max": 8.185943999706069,
+      "n": 2
+     },
+     "inter_chunk_p90_ms": {
+      "median": 8.735274900027434,
+      "min": 8.730012200976489,
+      "max": 8.74053759907838,
+      "n": 2
+     },
+     "inter_chunk_p99_ms": {
+      "median": 10.968829670418938,
+      "min": 9.63904808028018,
+      "max": 12.298611260557697,
+      "n": 2
+     },
+     "inter_chunk_max_ms": {
+      "median": 14.730625500305905,
+      "min": 10.642639001162024,
+      "max": 18.818611999449786,
+      "n": 2
+     },
+     "per_token_p50_ms": {
+      "median": 2.1768665001218324,
+      "min": 2.127577250575996,
+      "max": 2.2261557496676687,
+      "n": 2
+     },
+     "per_token_p90_ms": {
+      "median": 7.666080299895839,
+      "min": 7.654665999871213,
+      "max": 7.677494599920465,
+      "n": 2
+     },
+     "per_token_p99_ms": {
+      "median": 8.82583955048176,
+      "min": 8.642518560518509,
+      "max": 9.009160540445011,
+      "n": 2
+     },
+     "per_token_max_ms": {
+      "median": 9.083340999495704,
+      "min": 8.757375999266515,
+      "max": 9.409305999724893,
+      "n": 2
+     },
+     "tokens_per_chunk_p50": {
+      "median": 3.75,
+      "min": 3.5,
+      "max": 4.0,
+      "n": 2
+     },
+     "tokens_per_chunk_mean": {
+      "median": 3.7831932773109243,
+      "min": 3.742857142857143,
+      "max": 3.823529411764706,
+      "n": 2
+     },
+     "tokens_per_chunk_max": {
+      "median": 11.0,
+      "min": 11,
+      "max": 11,
+      "n": 2
+     }
+    }
+   },
+   "warm": {
+    "runs": [
+     {
+      "prompt_tokens": 66041,
+      "completion_tokens": 256,
+      "ttft_s": 0.08941994899942074,
+      "ttft_content_s": 0.08941994899942074,
+      "wall_s": 0.6827104610019887,
+      "decode_tok_s": 429.9113756234904,
+      "finish_reason": "length",
+      "prefix_queries": 66041,
+      "prefix_hits": 65728,
+      "cached_tokens_usage": 65728,
+      "prefix_hit_rate": 0.9952605199800124,
+      "uncached_tokens": 313,
+      "prefill_tok_s": 3500.3374918277755,
+      "spec": {
+       "drafts": 77.0,
+       "draft_tokens": 539.0,
+       "accepted_tokens": 179.0,
+       "mean_acceptance_length": 3.324675324675325,
+       "accept_rate": 0.3320964749536178,
+       "accepted_per_pos": {
+        "0": 55.0,
+        "1": 35.0,
+        "2": 27.0,
+        "3": 22.0,
+        "4": 17.0,
+        "5": 12.0,
+        "6": 11.0
+       },
+       "per_pos_accept_rate": {
+        "0": 0.7142857142857143,
+        "1": 0.45454545454545453,
+        "2": 0.35064935064935066,
+        "3": 0.2857142857142857,
+        "4": 0.22077922077922077,
+        "5": 0.15584415584415584,
+        "6": 0.14285714285714285
+       },
+       "enabled": true
+      },
+      "server_tokens": {
+       "prompt": 66041.0,
+       "generation": 256.0
+      },
+      "chunk": {
+       "n_chunks": 78,
+       "exact_chunk_tokens": false,
+       "inter_chunk_ms": {
+        "count": 77,
+        "p50": 7.47288400089019,
+        "p90": 8.674038598837797,
+        "p99": 8.85253891843604,
+        "min": 6.87468300020555,
+        "max": 8.931623000535183,
+        "mean": 7.703188376640297
+       },
+       "per_token_ms": {
+        "count": 77,
+        "p50": 2.47156466745461,
+        "p90": 7.224663598753978,
+        "p99": 8.662875597947275,
+        "min": 0.8158044001902454,
+        "max": 8.931623000535183,
+        "mean": 3.321958029372388
+       },
+       "tokens_per_chunk": {
+        "count": 78,
+        "p50": 3.0,
+        "p90": 6.0,
+        "p99": 7.690000000000012,
+        "min": 1,
+        "max": 10,
+        "mean": 3.3333333333333335
+       }
+      },
+      "text_head": "Let me verify the actual storage-layer files and their timeout constants before proposing edits.\n\n**Tool call: grep**\n```json\n{\n  \"pattern\": \"DEFAULT_TIMEOUT_S|RETRY_LIMIT|TIMEOUT_S\",\n  \"path\": \"/repo",
+      "kind": "warm",
+      "cache_clean": true
+     },
+     {
+      "prompt_tokens": 66039,
+      "completion_tokens": 256,
+      "ttft_s": 0.08975313900009496,
+      "ttft_content_s": 0.08975313900009496,
+      "wall_s": 0.6644066350017965,
+      "decode_tok_s": 443.86452490199497,
+      "finish_reason": "length",
+      "prefix_queries": 66039,
+      "prefix_hits": 65728,
+      "cached_tokens_usage": 65728,
+      "prefix_hit_rate": 0.9952906615787641,
+      "uncached_tokens": 311,
+      "prefill_tok_s": 3465.0598682645623,
+      "spec": {
+       "drafts": 74.0,
+       "draft_tokens": 518.0,
+       "accepted_tokens": 187.0,
+       "mean_acceptance_length": 3.527027027027027,
+       "accept_rate": 0.361003861003861,
+       "accepted_per_pos": {
+        "0": 55.0,
+        "1": 35.0,
+        "2": 27.0,
+        "3": 22.0,
+        "4": 20.0,
+        "5": 15.0,
+        "6": 13.0
+       },
+       "per_pos_accept_rate": {
+        "0": 0.7432432432432432,
+        "1": 0.47297297297297297,
+        "2": 0.36486486486486486,
+        "3": 0.2972972972972973,
+        "4": 0.2702702702702703,
+        "5": 0.20270270270270271,
+        "6": 0.17567567567567569
+       },
+       "enabled": true
+      },
+      "server_tokens": {
+       "prompt": 66039.0,
+       "generation": 256.0
+      },
+      "chunk": {
+       "n_chunks": 75,
+       "exact_chunk_tokens": false,
+       "inter_chunk_ms": {
+        "count": 74,
+        "p50": 7.478653998987284,
+        "p90": 8.71336029995291,
+        "p99": 8.856013999939023,
+        "min": 6.974470998102333,
+        "max": 8.864554998581298,
+        "mean": 7.763508351352947
+       },
+       "per_token_ms": {
+        "count": 74,
+        "p50": 2.5062663335120305,
+        "p90": 7.282106298953295,
+        "p99": 8.503374628890015,
+        "min": 0.8792086668513043,
+        "max": 8.52663900150219,
+        "mean": 3.2438095776999236
+       },
+       "tokens_per_chunk": {
+        "count": 75,
+        "p50": 3,
+        "p90": 6.599999999999994,
+        "p99": 8.260000000000005,
+        "min": 1,
+        "max": 9,
+        "mean": 3.493333333333333
+       }
+      },
+      "text_head": "Let me verify the actual storage-layer constants and timeout patterns before proposing edits.\n\n**Tool call: grep**\n```json\n{\n  \"pattern\": \"DEFAULT_TIMEOUT_S|RETRY_LIMIT\",\n  \"path\": \"/repo\",\n  \"glob\": ",
+      "kind": "warm",
+      "cache_clean": true
+     }
+    ],
+    "stats": {
+     "ttft_s": {
+      "median": 0.08958654399975785,
+      "min": 0.08941994899942074,
+      "max": 0.08975313900009496,
+      "n": 2
+     },
+     "ttft_content_s": {
+      "median": 0.08958654399975785,
+      "min": 0.08941994899942074,
+      "max": 0.08975313900009496,
+      "n": 2
+     },
+     "prefill_tok_s": {
+      "median": 3482.698680046169,
+      "min": 3465.0598682645623,
+      "max": 3500.3374918277755,
+      "n": 2
+     },
+     "decode_tok_s": {
+      "median": 436.8879502627427,
+      "min": 429.9113756234904,
+      "max": 443.86452490199497,
+      "n": 2
+     },
+     "wall_s": {
+      "median": 0.6735585480018926,
+      "min": 0.6644066350017965,
+      "max": 0.6827104610019887,
+      "n": 2
+     },
+     "prompt_tokens": {
+      "median": 66040.0,
+      "min": 66039,
+      "max": 66041,
+      "n": 2
+     },
+     "completion_tokens": {
+      "median": 256.0,
+      "min": 256,
+      "max": 256,
+      "n": 2
+     },
+     "uncached_tokens": {
+      "median": 312.0,
+      "min": 311,
+      "max": 313,
+      "n": 2
+     },
+     "prefix_hits": {
+      "median": 65728.0,
+      "min": 65728,
+      "max": 65728,
+      "n": 2
+     },
+     "prefix_hit_rate": {
+      "median": 0.9952755907793882,
+      "min": 0.9952605199800124,
+      "max": 0.9952906615787641,
+      "n": 2
+     },
+     "accept_len": {
+      "median": 3.425851175851176,
+      "min": 3.324675324675325,
+      "max": 3.527027027027027,
+      "n": 2
+     },
+     "accept_rate": {
+      "median": 0.3465501679787394,
+      "min": 0.3320964749536178,
+      "max": 0.361003861003861,
+      "n": 2
+     },
+     "inter_chunk_p50_ms": {
+      "median": 7.475768999938737,
+      "min": 7.47288400089019,
+      "max": 7.478653998987284,
+      "n": 2
+     },
+     "inter_chunk_p90_ms": {
+      "median": 8.693699449395353,
+      "min": 8.674038598837797,
+      "max": 8.71336029995291,
+      "n": 2
+     },
+     "inter_chunk_p99_ms": {
+      "median": 8.854276459187531,
+      "min": 8.85253891843604,
+      "max": 8.856013999939023,
+      "n": 2
+     },
+     "inter_chunk_max_ms": {
+      "median": 8.89808899955824,
+      "min": 8.864554998581298,
+      "max": 8.931623000535183,
+      "n": 2
+     },
+     "per_token_p50_ms": {
+      "median": 2.48891550048332,
+      "min": 2.47156466745461,
+      "max": 2.5062663335120305,
+      "n": 2
+     },
+     "per_token_p90_ms": {
+      "median": 7.253384948853636,
+      "min": 7.224663598753978,
+      "max": 7.282106298953295,
+      "n": 2
+     },
+     "per_token_p99_ms": {
+      "median": 8.583125113418646,
+      "min": 8.503374628890015,
+      "max": 8.662875597947275,
+      "n": 2
+     },
+     "per_token_max_ms": {
+      "median": 8.729131001018686,
+      "min": 8.52663900150219,
+      "max": 8.931623000535183,
+      "n": 2
+     },
+     "tokens_per_chunk_p50": {
+      "median": 3.0,
+      "min": 3.0,
+      "max": 3.0,
+      "n": 2
+     },
+     "tokens_per_chunk_mean": {
+      "median": 3.413333333333333,
+      "min": 3.3333333333333335,
+      "max": 3.493333333333333,
+      "n": 2
+     },
+     "tokens_per_chunk_max": {
+      "median": 9.5,
+      "min": 9,
+      "max": 10,
+      "n": 2
+     }
+    }
+   },
+   "warmup_pairs": 1,
+   "gpu_mem_after": [
+    {
+     "index": 0,
+     "name": "NVIDIA GeForce RTX 3090",
+     "memory_used_mib": 22506,
+     "memory_total_mib": 24576
+    },
+    {
+     "index": 1,
+     "name": "NVIDIA GeForce RTX 3090",
+     "memory_used_mib": 22517,
+     "memory_total_mib": 24576
+    }
+   ],
+   "reps": 2
+  }
+ },
+ "meta": {
+  "timestamp": "2027-01-02T03:12:33+03:00",
+  "base": "http://127.0.0.1:8020",
+  "model": "qwen4-35b-a3b-w4a16",
+  "python": "3.14.10",
+  "gpus": [
+   {
+    "index": 0,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 276.98,
+    "clocks_sm": 1830,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22506,
+    "temperature_gpu": 71.47,
+    "utilization_gpu": 95
+   },
+   {
+    "index": 1,
+    "name": "NVIDIA GeForce RTX 3090",
+    "power_limit": 280.0,
+    "power_draw": 278.58,
+    "clocks_sm": 1815,
+    "clocks_mem": 9501,
+    "memory_total": 24576,
+    "memory_used": 22517,
+    "temperature_gpu": 67.31,
+    "utilization_gpu": 84
+   }
+  ],
+  "host_memory": {
+   "total_mib": 61396,
+   "available_mib": 44449,
+   "used_mib": 16947
+  },
+  "server_models": {
+   "object": "list",
+   "data": [
+    {
+     "id": "qwen4-35b-a3b-w4a16",
+     "object": "model",
+     "created": 1798848753,
+     "owned_by": "vllm-frontend-rs",
+     "root": "/models/model",
+     "parent": null,
+     "max_model_len": 262144
+    }
+   ]
+  },
+  "args": {
+   "contexts": "64k",
+   "reps": 2,
+   "warmup": 1,
+   "max_tokens": 256,
+   "sampled": false,
+   "seed": 1,
+   "label": "x",
+   "out": "results/r7_ple_disk/agent_stream.json"
+  }
+ }
+}

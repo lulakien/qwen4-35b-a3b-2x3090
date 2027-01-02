@@ -11,5 +11,5 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 M=$HOME/ai/models
 [ -n "${DRAFT_DIR:-}" ] || { DRAFT_DIR=$M/qwen4-35b-a3b-dflash2-dari; [ -f "$DRAFT_DIR/model.safetensors" ] || DRAFT_DIR=$M/qwen4-35b-a3b-dflash2; }
 export DRAFT_DIR
-export SPEC=${SPEC:-dflash2} MNBT=${MNBT:-8192} PREFIX_UNIT=${PREFIX_UNIT-64} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,ckpt,dynk}
+export SPEC=${SPEC:-dflash2} MNBT=${MNBT:-8192} PREFIX_UNIT=${PREFIX_UNIT-64} OVERLAYS=${OVERLAYS:-skinny86,hostar_ce,hostll,dflash2,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,pleram,ckpt,dynk}
 exec "$HERE/serve.sh" "$@"

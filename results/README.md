@@ -12,6 +12,7 @@ the server log and a `summary.md`. Tables across folders: `python3 scripts/table
 | `final7_general`, `final7_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 7; `r7_day_general`, `r7_day_agent`: the round-6 build on the same night (`notes/speed-round7.md`) |
 | `r7_checks/` | round 7: recorded agent turns (`r7_speed_*`: b = round 6, n = round 7), draft-length tuning, screened lm_head, growing chats, resume, preemption, `DET=1`, `long1m` needle |
 | `r7_conc_general`, `r7_conc_agent` | round 7: 1, 2, 4 and 8 parallel streams, and a cold 150K prompt joining a running chat |
+| `r7_ple_*` | host RAM of the n-gram table: old, exact size (`pleram`) and `ENGRAM=disk`; speed, RAM log (`mem.txt`) and `DET=1` outputs (`notes/host-ram.md`) |
 | `r7_ctx1m` | round 7: `launch/long1m.sh`, agent stream at 1M |
 | `final6_general`, `final6_agent` | full suites of `launch/general.sh` and `launch/agent.sh` after round 6; `r6_day_general`, `r6_day_agent`: the round-5 build on the same evening (`notes/speed-round6.md`) |
 | `r6_checks/` | round 6: `launch/long1m.sh` needles and NLL, four parallel growing chats (`r6_soak*`), cache capacity, mixed load, resume, preemption and long-prompt logprob checks |

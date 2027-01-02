@@ -13,7 +13,8 @@
 #   DRAFT_HEAD []    fp8 = MTP draft uses an FP8 weight-only copy of lm_head (target head unchanged)
 #   SPEC [mtp]       mtp = built-in MTP head (MTP tokens); dflash2 = RadixArk DFlash2 drafter, k=7 (needs OVERLAYS
 #                    to include dflash2; drafter at DRAFT_DIR [~/ai/models/qwen4-35b-a3b-dflash2])
-#   ENGRAM [ram]     ram = n-gram table in pinned host RAM (vLLM default); disk = --engram-config.disk_offload true
+#   ENGRAM [ram]     ram = n-gram table in pinned host RAM (vLLM default; ~28 GiB per server with overlay pleram, ~42 without)
+#                    disk = --engram-config.disk_offload true: ~9 GiB per server, 5-9% slower on agent turns
 #   MAXLEN [262144]  UTIL [0.94]  MAXSEQS [8]
 #   TEXT_ONLY [1]    1 = --language-model-only (skip the vision tower; frees VRAM)
 #   MNBT []          --max-num-batched-tokens (prefill chunk; vLLM picks 2048 with spec decode)
@@ -98,15 +99,16 @@ if [ "${FORCE:-0}" != 1 ]; then
     [ "${used:-0}" -gt 500 ] && { echo "GPU$g busy (${used} MiB); free it or FORCE=1"; exit 1; }
   done
 fi
-# Not bypassed by FORCE: one server pins ~45 GB of host RAM (n-gram table + staging, ~50 GB peak while loading)
-# on a 59 GB box; a second server alongside exhausted host memory and crashed the machine (2026-12-04 17:25).
+# Not bypassed by FORCE: measured peak per server (RAM + swap) 27-28 GiB with overlay pleram, 42 without, 9 with ENGRAM=disk.
+# On this 59 GB box, before pleram, a second server alongside exhausted host memory and crashed the machine (2026-12-04 17:25).
 # (servers only: test/compile containers from the image run with --entrypoint python3/bash and pin nothing)
 others=$(docker ps -q --filter "ancestor=$IMAGE" | xargs -r docker inspect -f '{{.Name}} {{json .Config.Entrypoint}}' 2>/dev/null |
          awk '/vllm/ {sub("^/", "", $1); print $1}' | grep -vx "$NAME" || true)
 [ -z "$others" ] || { echo "another server from this image is running ($others); stop it first (NAME=<name> launch/stop.sh)"; exit 1; }
+need=45; [[ " ${OVERLAYS:-} " == *" pleram "* ]] && need=30; [ "${ENGRAM:-ram}" = disk ] && need=12
 avail_gib=$(( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) / 1048576 ))
-if [ "$(docker ps -q -f name="^${NAME}$")" = "" ] && [ "$avail_gib" -lt "${MIN_HOST_GIB:-45}" ]; then
-  echo "only ${avail_gib} GiB host RAM available; a server needs ~45 GiB (MIN_HOST_GIB=${MIN_HOST_GIB:-45})"; exit 1
+if [ "$(docker ps -q -f name="^${NAME}$")" = "" ] && [ "$avail_gib" -lt "${MIN_HOST_GIB:-$need}" ]; then
+  echo "only ${avail_gib} GiB host RAM available; this server needs ~${MIN_HOST_GIB:-$need} GiB (MIN_HOST_GIB; ENGRAM=disk needs less)"; exit 1
 fi
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 mkdir -p "$HERE/logs"

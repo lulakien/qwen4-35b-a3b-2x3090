@@ -25,6 +25,7 @@ Overlays replace **whole files** of one exact image build. They will not apply t
 | `headscreen` | target lm_head: an int8 copy and a proven error bound pick the tokens that can be among the best, only those are scored from the bf16 rows (`QWEN4_HEADSCREEN`, 0 = off; +243 MiB per GPU). Greedy and top_k <= 24 (the server default is 20); a batch with any other request (logprobs, penalties, logit bias, structured output, no top_k) uses the full head. `QWEN4_HEADSCREEN_CHECK=1` also runs the full head and counts differences. List after `pov`, whose `model.py` calls it | same tokens as the full bf16 head |
 | `ckpt` | prefix cache: a running chat's resume state is evicted last (`QWEN4_STATE_PIN`), superseded states first (`QWEN4_STATE_DROP_OLD`), no scratch state blocks (`QWEN4_GDN_NOSCRATCH` in `gdn86`, needs its `mamba_hybrid.py`), and resume points every `PREFIX_UNIT` tokens on the agent profile too | none |
 | `inprep` | input preparation in fewer launches (`QWEN4_INPREP`) | bit-exact |
+| `pleram` | n-gram table pinned at its exact size with `cuMemHostAlloc` (`QWEN4_PLE_EXACT`); torch's pinned allocator rounds up to a power of two. `patches/pleram/run_test.sh` | bit-exact |
 | `dflash2` | the DFlash2 drafter's tap patch (agent profile only); list before `pov` | none |
 
 ## Optional

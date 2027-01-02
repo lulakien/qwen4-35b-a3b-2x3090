@@ -68,8 +68,8 @@ Raw data: [`results/final7_general`](results/final7_general), [`results/final7_a
 
 ## Quick start
 
-Requirements: 2x 24 GB NVIDIA Ampere GPUs (tested: RTX 3090), **64 GB host RAM** (the server pins ~45 GB: the
-n-gram table plus staging), Docker with the NVIDIA Container Toolkit, ~50 GB of disk for the checkpoints (plus room for one BF16 expert shard at a time while building).
+Requirements: 2x 24 GB NVIDIA Ampere GPUs (tested: RTX 3090), **64 GB host RAM** (a server takes up to ~28 GiB,
+most of it the n-gram table; ~9 GiB with `ENGRAM=disk`, which should suit 32 GB machines but is not tested on one), Docker with the NVIDIA Container Toolkit, ~50 GB of disk for the checkpoints (plus room for one BF16 expert shard at a time while building).
 
 1. Build the W4A16 checkpoint (needs the BF16 expert shards once; they are streamed and deleted as they are
    quantized, ~2.3 h on a 10 MB/s link). The commands are in [REPORT.md section 1](REPORT.md#1-checkpoint-decision).
@@ -101,7 +101,7 @@ copy-engine paths work unchanged.
 ## Reproduce the numbers
 
 ```bash
-scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 PREFIX_UNIT=64 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,ckpt"
+scripts/fullsuite.sh mylabel "MTP=2 LOCAL_ARGMAX=1 MNBT=8192 PREFIX_UNIT=64 OVERLAYS=skinny86,hostar_ce,hostll,draftw8,qsa86,w8dense,pov,headscreen,gdn86,hcfuse,moefast,inprep,pleram,ckpt"
 python3 scripts/table.py final7_general mylabel
 ```
 
@@ -130,6 +130,7 @@ file. In the profiles:
 | `qsa86` | sm_86 tiles for QSA sparse attention |
 | `draftw8` | int8 draft heads over the 98K most frequent tokens, int8 drafter body, replicated MTP projections |
 | `inprep` | the small input-preparation steps before each decode step in fewer launches |
+| `pleram` | pins the n-gram table at its exact size. PyTorch rounds pinned memory up to a power of two, which took 2x 16 GiB for 2x 9.5 GiB; saves ~14 GiB of host RAM, same speed and output |
 | `ckpt` | prefix cache: a running chat keeps its resume state, and follow-up turns resume at 64-token steps (`PREFIX_UNIT`; not in `long1m`) |
 | `dflash2` | DFlash2 drafter support (agent profile) |
 | `dynk` | picks how many drafts to verify in each step (agent profile) |
@@ -185,9 +186,10 @@ is rated for 71. It is third-party software that reprograms the GPU: read its RE
 - **Tied to one image build.** Every overlay replaces a whole file of the pinned build (vLLM `gf247de72b`). Pull by
   digest; a newer image will need the overlays rebased. Each overlay's `stock.diff` shows its change.
 - **Tested only on RTX 3090 (sm_86).** Other 24 GB Ampere cards should behave the same but are untested.
-- **Needs ~45 GB of host RAM per server** for the n-gram table and staging, peaking around 50 GB while loading. Run
+- **Needs ~28 GiB of host RAM per server** (peak including swap, agent profile), 19 GiB of it the n-gram table. `ENGRAM=disk launch/agent.sh` reads the
+  table from the SSD instead: 8.6 GiB, and recorded agent turns run 5% slower with one chat and 9% with four. Run
   one server at a time; `launch/serve.sh` refuses to start a second one or start with too little free memory
-  (a second server on this 59 GB machine once took it down).
+  (a second server on this 59 GB machine once took it down, before `pleram`).
 - **The expert quantization is RTN, not calibrated.** NLL matches Qwen's FP8 reference within noise, but this is not
   an official Qwen quant.
 - **Prefill is mostly compute-bound.** The all-reduces (~15 GB/s per direction at x8/x8) run behind compute, and each GPU is
